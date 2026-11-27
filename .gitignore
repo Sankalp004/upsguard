@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+.venv/
+venv/
+
+# PyInstaller and the installer output
+build/
+dist/
+*.spec
+
+# Local runtime data and logs
+logs/
+runtime/
+*.log
+
+# Local secrets / overrides
+.env
+config.local.json
