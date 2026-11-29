@@ -1,0 +1,115 @@
+using UPSGuard.Core;
+using UPSGuard.Core.Config;
+using UPSGuard.Core.Detection;
+using UPSGuard.Core.Probe;
+
+namespace UPSGuard.Tests;
+
+public class MonitorTests
+{
+    private sealed class FakeProbe : IProbeClient
+    {
+        public bool Reachable { get; set; } = true;
+        public int GroupCalls { get; private set; }
+
+        public Task<ProbeResult> ProbeHostAsync(
+            string host, IReadOnlyList<int> ports, double timeoutSeconds, bool pingEnabled,
+            string? expectedMac = null, bool detailed = false, CancellationToken token = default) =>
+            Task.FromResult(new ProbeResult { Host = host, Reachable = Reachable });
+
+        public Task<GroupResult> ProbeGroupAsync(
+            IReadOnlyList<string> hosts, IReadOnlyList<int> ports, double timeoutSeconds,
+            bool pingEnabled, IReadOnlyDictionary<string, string>? macs = null,
+            string? expectedMac = null, IReadOnlyDictionary<string, string>? labels = null,
+            bool detailed = false, CancellationToken token = default)
+        {
+            GroupCalls++;
+            return Task.FromResult(new GroupResult
+            {
+                Results = new[]
+                {
+                    new ProbeResult { Host = hosts[0], Reachable = Reachable, OpenPorts = new[] { 80 } },
+                },
+                Labels = labels ?? new Dictionary<string, string>(),
+            });
+        }
+    }
+
+    private static (UPSGuard.Core.Detection.Monitor monitor, FakeProbe probe) Build(int threshold = 3)
+    {
+        var config = new AppConfig();
+        config.Plug.Host = "10.0.0.2";
+        config.Detection.FailureThreshold = threshold;
+        config.Detection.ConfirmRecheckSeconds = 0;
+        config.Detection.ReferenceHosts.Clear();
+
+        var log = new Log(Path.Combine(Path.GetTempPath(), $"upsguard-test-{Guid.NewGuid():N}.log"))
+        {
+            Minimum = LogLevel.Error,
+        };
+        var probe = new FakeProbe();
+        return (new UPSGuard.Core.Detection.Monitor(config, log, probe), probe);
+    }
+
+    [Fact]
+    public async Task One_failure_below_the_threshold_is_not_an_outage()
+    {
+        var (monitor, probe) = Build();
+        var outages = 0;
+        monitor.OutageDetected += (_, _) => outages++;
+
+        probe.Reachable = false;
+        await monitor.PollOnceAsync(CancellationToken.None);
+
+        Assert.Equal(0, outages);
+        Assert.Equal(MonitorState.Online, monitor.Snapshot.State);
+    }
+
+    [Fact]
+    public async Task Consecutive_failures_reach_the_threshold_and_declare_an_outage()
+    {
+        var (monitor, probe) = Build(threshold: 3);
+        var outages = 0;
+        monitor.OutageDetected += (_, _) => outages++;
+
+        probe.Reachable = false;
+        for (var i = 0; i < 3; i++)
+            await monitor.PollOnceAsync(CancellationToken.None);
+
+        Assert.Equal(1, outages);
+        Assert.Equal(MonitorState.Offline, monitor.Snapshot.State);
+    }
+
+    [Fact]
+    public async Task A_reachable_recheck_cancels_the_outage()
+    {
+        var (monitor, probe) = Build(threshold: 2);
+        var outages = 0;
+        monitor.OutageDetected += (_, _) => outages++;
+
+        probe.Reachable = false;
+        await monitor.PollOnceAsync(CancellationToken.None);
+        // The confirm recheck sees the device again, so no outage is declared.
+        probe.Reachable = true;
+        await monitor.PollOnceAsync(CancellationToken.None);
+
+        Assert.Equal(0, outages);
+        Assert.Equal(MonitorState.Online, monitor.Snapshot.State);
+    }
+
+    [Fact]
+    public async Task Restore_after_an_outage_raises_power_restored()
+    {
+        var (monitor, probe) = Build(threshold: 1);
+        var restored = 0;
+        monitor.PowerRestored += (_, _) => restored++;
+
+        probe.Reachable = false;
+        await monitor.PollOnceAsync(CancellationToken.None);
+        probe.Reachable = true;
+        await monitor.PollOnceAsync(CancellationToken.None);
+
+        Assert.Equal(1, restored);
+        Assert.Equal(MonitorState.Online, monitor.Snapshot.State);
+    }
+}

@@ -1,0 +1,22 @@
+# Build output
+bin/
+obj/
+dist/
+build/
+publish/
+
+# Runtime state and logs (never commit live config or logs)
+logs/
+runtime/
+*.log
+
+# Python leftovers when switching branches
+__pycache__/
+*.pyc
+tools/
+
+# Editor / tooling
+.vs/
+.vscode/
+*.user
+*.suo
