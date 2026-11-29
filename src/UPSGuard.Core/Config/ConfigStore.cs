@@ -16,7 +16,21 @@ public static class ConfigStore
     {
         path ??= AppPaths.ConfigFile;
         if (!File.Exists(path))
-            return SeedDefault(path);
+        {
+            var seeded = SeedDefault(path);
+            try
+            {
+                // Write it out so the user has something to edit.
+                Save(seeded, path);
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+            return seeded;
+        }
         var text = File.ReadAllText(path);
         var config = JsonSerializer.Deserialize<AppConfig>(text, JsonOptions)
                      ?? SeedDefault(path);
