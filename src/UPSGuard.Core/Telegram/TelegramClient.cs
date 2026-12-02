@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using UPSGuard.Core;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -43,9 +44,13 @@ public sealed class TgUpdate
     [JsonPropertyName("callback_query")] public TgCallbackQuery? CallbackQuery { get; set; }
 }
 
+/// <summary>A row of inline buttons: (label, callback data).</summary>
+public sealed record TgButton(string Text, string Data);
+
 /// <summary>
-/// Minimal Telegram Bot API client: sendMessage for alerts, getUpdates for
-/// commands. One HttpClient for the process lifetime.
+/// Minimal Telegram Bot API client: sendMessage for alerts and replies,
+/// getUpdates for commands and button presses. One HttpClient for the process
+/// lifetime.
 /// </summary>
 public sealed class TelegramClient : IDisposable
 {
@@ -55,13 +60,22 @@ public sealed class TelegramClient : IDisposable
     public TelegramClient(string botToken, HttpClient? http = null)
     {
         _apiBase = $"https://api.telegram.org/bot{botToken.Trim()}/";
-        _http = http ?? new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+        _http = http ?? HttpFactory.Create(TimeSpan.FromSeconds(60));
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("UPSGuard/1.2.3");
     }
+
+    public Task<bool> SendMessageAsync(
+        string chatId,
+        string text,
+        CancellationToken token = default) =>
+        SendMessageAsync(chatId, text, null, null, false, token);
 
     public async Task<bool> SendMessageAsync(
         string chatId,
         string text,
+        string? parseMode,
+        IReadOnlyList<IReadOnlyList<TgButton>>? buttons = null,
+        bool silent = false,
         CancellationToken token = default)
     {
         var payload = new Dictionary<string, object>
@@ -69,11 +83,155 @@ public sealed class TelegramClient : IDisposable
             ["chat_id"] = chatId,
             ["text"] = text,
             ["disable_web_page_preview"] = true,
+            ["disable_notification"] = silent,
         };
+        if (!string.IsNullOrEmpty(parseMode))
+            payload["parse_mode"] = parseMode;
+        if (buttons is { Count: > 0 })
+        {
+            payload["reply_markup"] = new Dictionary<string, object>
+            {
+                ["inline_keyboard"] = buttons
+                    .Select(row => row
+                        .Select(button => new Dictionary<string, string>
+                        {
+                            ["text"] = button.Text,
+                            ["callback_data"] = button.Data,
+                        })
+                        .ToArray())
+                    .ToArray(),
+            };
+        }
+
         using var response = await _http
             .PostAsJsonAsync(_apiBase + "sendMessage", payload, token)
             .ConfigureAwait(false);
         return response.IsSuccessStatusCode;
+    }
+
+    public async Task<long?> SendMessageReturningIdAsync(
+        string chatId,
+        string text,
+        string? parseMode = null,
+        IReadOnlyList<IReadOnlyList<TgButton>>? buttons = null,
+        CancellationToken token = default)
+    {
+        var payload = new Dictionary<string, object>
+        {
+            ["chat_id"] = chatId,
+            ["text"] = text,
+            ["disable_web_page_preview"] = true,
+            ["disable_notification"] = false,
+        };
+        if (!string.IsNullOrEmpty(parseMode))
+            payload["parse_mode"] = parseMode;
+        if (buttons is { Count: > 0 })
+        {
+            payload["reply_markup"] = new Dictionary<string, object>
+            {
+                ["inline_keyboard"] = buttons
+                    .Select(row => row
+                        .Select(button => new Dictionary<string, string>
+                        {
+                            ["text"] = button.Text,
+                            ["callback_data"] = button.Data,
+                        })
+                        .ToArray())
+                    .ToArray(),
+            };
+        }
+
+        try
+        {
+            using var response = await _http
+                .PostAsJsonAsync(_apiBase + "sendMessage", payload, token)
+                .ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+                return null;
+            using var body = JsonDocument.Parse(
+                await response.Content.ReadAsStringAsync(token).ConfigureAwait(false));
+            return body.RootElement.TryGetProperty("result", out var result) &&
+                   result.TryGetProperty("message_id", out var id)
+                ? id.GetInt64()
+                : null;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    public async Task SetMyCommandsAsync(
+        IEnumerable<(string Command, string Description)> commands,
+        CancellationToken token = default)
+    {
+        var payload = new Dictionary<string, object>
+        {
+            ["commands"] = commands
+                .Select(pair => new Dictionary<string, string>
+                {
+                    ["command"] = pair.Command,
+                    ["description"] = pair.Description,
+                })
+                .ToArray(),
+        };
+        try
+        {
+            using var response = await _http
+                .PostAsJsonAsync(_apiBase + "setMyCommands", payload, token)
+                .ConfigureAwait(false);
+            using var menu = await _http
+                .PostAsJsonAsync(_apiBase + "setChatMenuButton",
+                    new Dictionary<string, object>
+                    {
+                        ["menu_button"] = new Dictionary<string, string> { ["type"] = "commands" },
+                    }, token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+        }
+    }
+
+    public async Task AnswerCallbackAsync(
+        string callbackId,
+        string text = "",
+        CancellationToken token = default)
+    {
+        var payload = new Dictionary<string, object>
+        {
+            ["callback_query_id"] = callbackId,
+            ["text"] = text,
+        };
+        try
+        {
+            using var response = await _http
+                .PostAsJsonAsync(_apiBase + "answerCallbackQuery", payload, token)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+        }
+    }
+
+    public async Task<bool> DeleteMessageAsync(
+        string chatId, long messageId, CancellationToken token = default)
+    {
+        var payload = new Dictionary<string, object>
+        {
+            ["chat_id"] = chatId,
+            ["message_id"] = messageId,
+        };
+        try
+        {
+            using var response = await _http
+                .PostAsJsonAsync(_apiBase + "deleteMessage", payload, token)
+                .ConfigureAwait(false);
+            return response.IsSuccessStatusCode;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            return false;
+        }
     }
 
     public async Task<IReadOnlyList<TgUpdate>> GetUpdatesAsync(
@@ -92,6 +250,43 @@ public sealed class TelegramClient : IDisposable
         return body?.Ok == true && body.Result is not null
             ? body.Result
             : Array.Empty<TgUpdate>();
+    }
+
+    /// <summary>
+    /// Ask Telegram for a user's display name so the settings list can show
+    /// something friendlier than a numeric id. Returns null when the account
+    /// has never messaged the bot.
+    /// </summary>
+    public async Task<string?> GetChatNameAsync(string userId, CancellationToken token = default)
+    {
+        var payload = new Dictionary<string, object> { ["chat_id"] = userId.Trim() };
+        try
+        {
+            using var response = await _http
+                .PostAsJsonAsync(_apiBase + "getChat", payload, token)
+                .ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+                return null;
+            using var body = JsonDocument.Parse(
+                await response.Content.ReadAsStringAsync(token).ConfigureAwait(false));
+            if (!body.RootElement.TryGetProperty("result", out var result))
+                return null;
+            var parts = new[]
+            {
+                result.TryGetProperty("first_name", out var first) ? first.GetString() : null,
+                result.TryGetProperty("last_name", out var last) ? last.GetString() : null,
+            };
+            var name = string.Join(" ", parts.Where(part => !string.IsNullOrWhiteSpace(part)));
+            if (name.Length > 0)
+                return name;
+            if (result.TryGetProperty("username", out var username))
+                return username.GetString();
+            return result.TryGetProperty("title", out var title) ? title.GetString() : null;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return null;
+        }
     }
 
     public void Dispose() => _http.Dispose();

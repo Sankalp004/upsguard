@@ -66,6 +66,7 @@ public sealed class Monitor
     public event EventHandler<MonitorSnapshot>? SnapshotChanged;
     public event EventHandler<IReadOnlyList<string>>? PartialAlert;
     public event EventHandler? PollCompleted;
+    public event EventHandler? CancelRequested;
 
     public void UpdateConfig(AppConfig config)
     {
@@ -81,6 +82,19 @@ public sealed class Monitor
         {
             try
             {
+                if (File.Exists(AppPaths.CancelFile))
+                {
+                    try
+                    {
+                        File.Delete(AppPaths.CancelFile);
+                    }
+                    catch (IOException)
+                    {
+                    }
+                    _log.Warn("Cancel requested from the command line or tray");
+                    CancelRequested?.Invoke(this, EventArgs.Empty);
+                }
+
                 if (File.Exists(AppPaths.PausedFile))
                 {
                     SetSnapshot(new MonitorSnapshot
@@ -171,6 +185,22 @@ public sealed class Monitor
                 });
             }
 
+            PollCompleted?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+
+        // Still in the same outage: keep the snapshot fresh but never re-fire
+        // the outage event, or a long outage would reset its own countdown.
+        if (Snapshot.State == MonitorState.Offline)
+        {
+            SetSnapshot(new MonitorSnapshot
+            {
+                State = MonitorState.Offline,
+                LastGroup = group,
+                ConsecutiveFailures = _failures,
+                LastPollUtc = now,
+                Detail = "power outage confirmed",
+            });
             PollCompleted?.Invoke(this, EventArgs.Empty);
             return;
         }

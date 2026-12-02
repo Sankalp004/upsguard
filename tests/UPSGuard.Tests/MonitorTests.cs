@@ -98,6 +98,21 @@ public class MonitorTests
     }
 
     [Fact]
+    public async Task A_persistent_outage_fires_only_once()
+    {
+        var (monitor, probe) = Build(threshold: 1);
+        var outages = 0;
+        monitor.OutageDetected += (_, _) => outages++;
+
+        probe.Reachable = false;
+        for (var i = 0; i < 5; i++)
+            await monitor.PollOnceAsync(CancellationToken.None);
+
+        Assert.Equal(1, outages);
+        Assert.Equal(MonitorState.Offline, monitor.Snapshot.State);
+    }
+
+    [Fact]
     public async Task Restore_after_an_outage_raises_power_restored()
     {
         var (monitor, probe) = Build(threshold: 1);

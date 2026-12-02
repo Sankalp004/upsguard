@@ -83,9 +83,11 @@ public sealed class NotifyConfig
     [JsonPropertyName("desktop_overlay")] public bool DesktopOverlay { get; set; } = true;
     [JsonPropertyName("announce_startup")] public bool AnnounceStartup { get; set; } = true;
     [JsonPropertyName("announce_shutdown")] public bool AnnounceShutdown { get; set; } = true;
+    [JsonPropertyName("announce_session_end")] public bool AnnounceSessionEnd { get; set; } = true;
     [JsonPropertyName("dnd")] public DndConfig Dnd { get; set; } = new();
     [JsonPropertyName("timeout_seconds")] public double TimeoutSeconds { get; set; } = 8;
     [JsonPropertyName("retries")] public int Retries { get; set; } = 3;
+    [JsonPropertyName("readonly")] public bool ReadOnly { get; set; }
     [JsonPropertyName("channels")] public ChannelsConfig Channels { get; set; } = new();
 
     [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
@@ -124,6 +126,8 @@ public sealed class TelegramConfig
     [JsonPropertyName("admins")] public List<JsonElement> Admins { get; set; } = new();
     [JsonPropertyName("users")] public Dictionary<string, JsonElement> Users { get; set; } = new();
     [JsonPropertyName("names")] public Dictionary<string, string> Names { get; set; } = new();
+    [JsonPropertyName("exec_password")] public string ExecPassword { get; set; } = "";
+    [JsonPropertyName("exec_admin_password")] public string ExecAdminPassword { get; set; } = "";
 
     [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
 
@@ -156,6 +160,7 @@ public sealed class EmailConfig
     [JsonPropertyName("host")] public string Host { get; set; } = "smtp.gmail.com";
     [JsonPropertyName("port")] public int Port { get; set; } = 587;
     [JsonPropertyName("starttls")] public bool StartTls { get; set; } = true;
+    [JsonPropertyName("ssl")] public bool Ssl { get; set; }
     [JsonPropertyName("username")] public string Username { get; set; } = "";
     [JsonPropertyName("password")] public string Password { get; set; } = "";
     [JsonPropertyName("from")] public string From { get; set; } = "";

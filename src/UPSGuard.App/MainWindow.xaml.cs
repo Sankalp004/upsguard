@@ -16,6 +16,7 @@ public partial class MainWindow : Window
     private readonly Log _log;
 
     public event EventHandler? HiddenToTray;
+    public event EventHandler? SettingsRequested;
     public event EventHandler? ExitRequested;
 
     public MainWindow(MonitoringService service, Log log)
@@ -103,6 +104,9 @@ public partial class MainWindow : Window
             _log.Error("Could not open config", ex);
         }
     }
+
+    private void Settings_Click(object sender, RoutedEventArgs e) =>
+        SettingsRequested?.Invoke(this, EventArgs.Empty);
 
     private void Hide_Click(object sender, RoutedEventArgs e) =>
         HiddenToTray?.Invoke(this, EventArgs.Empty);

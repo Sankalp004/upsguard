@@ -62,6 +62,7 @@
                     Click="PauseButton_Click" />
             <Button x:Name="CancelButton" Content="Cancel shutdown" Padding="14,8" Margin="0,0,8,0"
                     Click="CancelButton_Click" IsEnabled="False" />
+            <Button Content="Settings" Padding="14,8" Margin="0,0,8,0" Click="Settings_Click" />
             <Button Content="Open config" Padding="14,8" Margin="0,0,8,0" Click="OpenConfig_Click" />
             <Button Content="Hide to tray" Padding="14,8" Margin="0,0,8,0" Click="Hide_Click" />
             <Button Content="Exit" Padding="14,8" Click="Exit_Click" />

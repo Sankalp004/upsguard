@@ -13,14 +13,21 @@ namespace UPSGuard.Core;
 public static class AppPaths
 {
     public const string AppName = "UPSGuard";
-    public const string AppVersion = "1.2.3";
+    public const string AppVersion = "1.3.0";
 
     public static string InstallDir { get; } =
         Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
 
     public static string DataDir { get; } = ResolveDataDir();
 
-    public static string ConfigFile => Path.Combine(DataDir, "config.json");
+    public static string ConfigFile { get; private set; } = Path.Combine(DataDir, "config.json");
+
+    /// <summary>Point `--config` at another file without moving the data folder.</summary>
+    public static void UseConfigFile(string path)
+    {
+        if (!string.IsNullOrWhiteSpace(path))
+            ConfigFile = Path.GetFullPath(Environment.ExpandEnvironmentVariables(path));
+    }
     public static string LogDir => Path.Combine(DataDir, "logs");
     public static string LogFile => Path.Combine(LogDir, "upsguard.log");
     public static string RuntimeDir => Path.Combine(DataDir, "runtime");
@@ -31,6 +38,13 @@ public static class AppPaths
     public static string ReloadFile => Path.Combine(RuntimeDir, "reload.request");
     public static string ExitFile => Path.Combine(RuntimeDir, "exit.requested");
     public static string VersionFile => Path.Combine(RuntimeDir, "last-version.txt");
+    public static string HeadlessFile => Path.Combine(RuntimeDir, "boot-monitor.json");
+    public static string UiFile => Path.Combine(RuntimeDir, "tray-app.json");
+    public static string TakeoverFile => Path.Combine(RuntimeDir, "takeover.request");
+    public static string ShowFile => Path.Combine(RuntimeDir, "show.request");
+    public static string QuietFile => Path.Combine(RuntimeDir, "quiet.json");
+    public static string OutboxFile => Path.Combine(RuntimeDir, "outbox.jsonl");
+    public static string LastExitFile => Path.Combine(RuntimeDir, "last-exit.json");
 
     private static string ResolveDataDir()
     {
@@ -48,7 +62,7 @@ public static class AppPaths
     /// </summary>
     public static string SingleInstanceName()
     {
-        var hash = SHA1.HashData(Encoding.UTF8.GetBytes(DataDir.ToLowerInvariant()));
+        var hash = SHA1.HashData(Encoding.UTF8.GetBytes(DataDir));
         return $@"Local\UPSGuard.{Convert.ToHexString(hash)[..12].ToLowerInvariant()}";
     }
 

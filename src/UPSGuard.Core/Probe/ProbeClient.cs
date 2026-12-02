@@ -1,7 +1,8 @@
 using System.Diagnostics;
+using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
-using System.Text.RegularExpressions;
+using System.Runtime.InteropServices;
 
 namespace UPSGuard.Core.Probe;
 
@@ -62,9 +63,6 @@ public sealed class GroupResult
 /// </summary>
 public sealed class ProbeClient : IProbeClient
 {
-    private static readonly Regex MacRegex = new(
-        "([0-9a-f]{2}(?:[:-][0-9a-f]{2}){5})", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
     public async Task<ProbeResult> ProbeHostAsync(
         string host,
         IReadOnlyList<int> ports,
@@ -196,41 +194,128 @@ public sealed class ProbeClient : IProbeClient
     {
         try
         {
-            using var process = new Process
-            {
-                StartInfo = new ProcessStartInfo
-                {
-                    FileName = "arp",
-                    Arguments = $"-a {host}",
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                },
-            };
-            process.Start();
-            var output = await process.StandardOutput.ReadToEndAsync(token).ConfigureAwait(false);
-            using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
-            wait.CancelAfter(TimeSpan.FromSeconds(5));
-            await process.WaitForExitAsync(wait.Token).ConfigureAwait(false);
-            if (process.ExitCode != 0)
+            var address = await ResolveIPv4Async(host, token).ConfigureAwait(false);
+            if (address is null)
                 return null;
-
-            foreach (var line in output.Split('\n'))
-            {
-                if (!line.Contains(host, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                var match = MacRegex.Match(line);
-                if (match.Success)
-                    return NormaliseMac(match.Groups[1].Value);
-            }
-            return null;
+            return await Task.Run(() => SendArp(address), token).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception
-                                       or InvalidOperationException or OperationCanceledException)
+        catch (Exception ex) when (ex is SocketException or ArgumentException or OperationCanceledException)
         {
             return null;
         }
+    }
+
+    private static async Task<IPAddress?> ResolveIPv4Async(string host, CancellationToken token)
+    {
+        if (IPAddress.TryParse(host, out var parsed))
+            return parsed.AddressFamily == AddressFamily.InterNetwork ? parsed : null;
+        try
+        {
+            var addresses = await Dns.GetHostAddressesAsync(host, token).ConfigureAwait(false);
+            return addresses.FirstOrDefault(address =>
+                address.AddressFamily == AddressFamily.InterNetwork);
+        }
+        catch (SocketException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Resolve a LAN address to its MAC with the native ARP helper. This used to
+    /// shell out to arp.exe; SendARP is the same lookup without an external tool.
+    /// </summary>
+    private static string? SendArp(IPAddress address)
+    {
+        var destination = BitConverter.ToUInt32(address.GetAddressBytes(), 0);
+        var mac = new byte[6];
+        uint length = (uint)mac.Length;
+        if (SendARP(destination, 0, mac, ref length) != 0 || length < 6)
+            return null;
+        return string.Join(":", mac.Select(value => value.ToString("x2")));
+    }
+
+    [DllImport("iphlpapi.dll", ExactSpelling = true)]
+    private static extern int SendARP(uint destination, uint source, byte[] mac, ref uint length);
+
+    /// <summary>Every usable local IPv4 address, used by --discover.</summary>
+    public static IReadOnlyList<IPAddress> LocalIPv4Addresses()
+    {
+        var found = new List<IPAddress>();
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != OperationalStatus.Up ||
+                    nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or
+                        NetworkInterfaceType.Tunnel)
+                    continue;
+                foreach (var unicast in nic.GetIPProperties().UnicastAddresses)
+                {
+                    var address = unicast.Address;
+                    if (address.AddressFamily != AddressFamily.InterNetwork)
+                        continue;
+                    var bytes = address.GetAddressBytes();
+                    if (bytes[0] == 169 && bytes[1] == 254)
+                        continue;
+                    if (!found.Contains(address))
+                        found.Add(address);
+                }
+            }
+        }
+        catch (NetworkInformationException)
+        {
+        }
+        return found;
+    }
+
+    /// <summary>Scan the /24 around every local address for open plug ports.</summary>
+    public async Task<IReadOnlyList<ProbeResult>> ScanSubnetAsync(
+        IReadOnlyList<int> ports,
+        double timeoutSeconds = 0.35,
+        CancellationToken token = default)
+    {
+        var locals = LocalIPv4Addresses();
+        var hosts = new SortedSet<uint>();
+        foreach (var local in locals)
+        {
+            var bytes = local.GetAddressBytes();
+            var prefix = (uint)bytes[0] << 24 | (uint)bytes[1] << 16 | (uint)bytes[2] << 8;
+            for (uint hose = 1; hose <= 254; hose++)
+            {
+                var candidate = prefix | hose;
+                if (candidate == BitConverter.ToUInt32(bytes, 0))
+                    continue;
+                hosts.Add(candidate);
+            }
+        }
+
+        using var gate = new SemaphoreSlim(64);
+        var tasks = hosts.Select(async value =>
+        {
+            var address = new IPAddress(new[]
+            {
+                (byte)(value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value,
+            });
+            await gate.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                return await ProbeHostAsync(address.ToString(), ports, timeoutSeconds,
+                    pingEnabled: false, detailed: true, token: token).ConfigureAwait(false);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        });
+
+        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
+        return results
+            .Where(result => result.Reachable)
+            .OrderBy(result => IPAddress.TryParse(result.Host, out var address)
+                ? BitConverter.ToUInt32(address.GetAddressBytes(), 0)
+                : 0)
+            .ToList();
     }
 
     private static async Task<string> HttpIdentityAsync(

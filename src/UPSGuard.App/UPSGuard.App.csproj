@@ -12,12 +12,18 @@
     <RootNamespace>UPSGuard.App</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>assets\upsguard.ico</ApplicationIcon>
-    <Version>1.2.3</Version>
+    <Version>1.3.0</Version>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\UPSGuard.Core\UPSGuard.Core.csproj" />
+  </ItemGroup>
+
+  <!-- Keep WinForms types opt-in: only the tray icon file imports them. -->
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
   </ItemGroup>
 
   <ItemGroup>

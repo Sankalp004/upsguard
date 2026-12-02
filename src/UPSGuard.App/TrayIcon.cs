@@ -15,6 +15,7 @@ public sealed class TrayIcon : IDisposable
     private readonly ToolStripMenuItem _cancelItem;
 
     public event EventHandler? OpenRequested;
+    public event EventHandler? SettingsRequested;
     public event EventHandler? ExitRequested;
 
     public TrayIcon(MonitoringService service, Log log)
@@ -33,6 +34,7 @@ public sealed class TrayIcon : IDisposable
         {
             Font = new Font(menu.Font, FontStyle.Bold),
         });
+        menu.Items.Add(new ToolStripMenuItem("Settings...", null, (_, _) => SettingsRequested?.Invoke(this, EventArgs.Empty)));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_pauseItem);
         menu.Items.Add(_cancelItem);

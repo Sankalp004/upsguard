@@ -1,0 +1,108 @@
+namespace UPSGuard.Core.Lifecycle;
+
+/// <summary>
+/// Plain-text release notes sent once when the running version changes, matching
+/// the Python build's changelog. Add a new entry here when AppPaths.AppVersion
+/// changes.
+/// </summary>
+public static class Changelog
+{
+    private static readonly Dictionary<string, string[]> Releases = new(StringComparer.Ordinal)
+    {
+        ["1.3.0"] = new[]
+        {
+            "UPSGuard is now a native C# / .NET 8 app: one signed-in tray app " +
+            "plus the same SYSTEM boot and watchdog tasks. No Python, PowerShell " +
+            "or helper scripts are shipped or run.",
+            "Everything you used before is still here: outage detection with MAC " +
+            "identity, the countdown and Cancel, Telegram/ntfy/webhook/email " +
+            "alerts, /run, /audio, sessions and RDP/stream repair.",
+            "The config.json schema is unchanged. Copy your old config.json into " +
+            "%LOCALAPPDATA%\\UPSGuard if you want to keep your settings after a " +
+            "clean uninstall of the Python build.",
+            "Uninstall still removes the tasks, the Run key and the data folder.",
+        },
+        ["1.2.3"] = new[]
+        {
+            "New /audio command for streaming hosts: after a killed Steam Remote " +
+            "Play stream leaves the PC silent on its virtual speakers, list the " +
+            "playback devices and switch the default from Telegram.",
+            "/audio N switches one device for Console, Multimedia and " +
+            "Communications; /audio local picks the first real speaker and " +
+            "/audio stream goes back to Steam Streaming Speakers. A menu tile and " +
+            "an 'audio' right (included in operator and poweruser) control access.",
+            "It uses the Windows Core Audio API directly - no PowerShell helper and " +
+            "no background audio watcher. The switch only happens when you ask.",
+        },
+        ["1.2.2"] = new[]
+        {
+            "Fixed the recurring \"schtasks.exe - Application Error (0xc0000142)\" " +
+            "popup: the tray menu asked Windows about four scheduled tasks every two " +
+            "seconds; it now uses a cached snapshot refreshed quietly in the background.",
+            "UPSGuard now suppresses Windows loader error boxes for its helper " +
+            "processes, so a failed ping or task check can no longer interrupt what " +
+            "you are doing.",
+        },
+        ["1.2.1"] = new[]
+        {
+            "Fixed the sign-in handover: the tray now reliably sees and stops the " +
+            "pre-login monitor, so two watchers can no longer run at once.",
+            "Windows process checks no longer use os.kill (signal 0 is Ctrl+C " +
+            "there, which made live processes look dead).",
+            "Installing or removing the boot task clears a leftover SYSTEM monitor " +
+            "from an older build.",
+        },
+        ["1.2.0"] = new[]
+        {
+            "Per-user Telegram rights: the owner decides who can view, alarm, " +
+            "power, run commands and more. Manage them with /users.",
+            "Watches the plug before sign-in (UPSGuard-Boot) and hands over to the " +
+            "tray app at login, so an outage at the login screen still counts.",
+            "Uninstall now removes every scheduled task, the Run key and the data " +
+            "folder; tools\\verify_cleanup.ps1 checks for leftovers.",
+            "Fixes: nested rights lists, delay buttons treated as minutes, and the " +
+            "power preset/right name collision.",
+        },
+    };
+
+    public static IReadOnlyList<string> Notes(string version) =>
+        Releases.TryGetValue(version, out var notes) ? notes : Array.Empty<string>();
+
+    /// <summary>A compact plain-text block, or an empty string when nothing is known.</summary>
+    public static string Text(string version)
+    {
+        var notes = Notes(version);
+        return notes.Count == 0 ? "" : string.Join("\n", notes.Select(line => $"- {line}"));
+    }
+
+    /// <summary>
+    /// Notes for this build only when the last recorded run was a different
+    /// version. Records the running version as a side effect, exactly like the
+    /// Python build.
+    /// </summary>
+    public static IReadOnlyList<string> NotesForNewVersion(string version)
+    {
+        string previous;
+        try
+        {
+            previous = File.Exists(AppPaths.VersionFile)
+                ? File.ReadAllText(AppPaths.VersionFile).Trim()
+                : "";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            previous = "";
+        }
+
+        try
+        {
+            AppPaths.EnsureDirs();
+            File.WriteAllText(AppPaths.VersionFile, version);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        return previous == version ? Array.Empty<string>() : Notes(version);
+    }
+}
