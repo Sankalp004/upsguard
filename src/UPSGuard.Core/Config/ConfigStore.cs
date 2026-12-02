@@ -1,4 +1,5 @@
 using System.Text.Json;
+using UPSGuard.Core.Probe;
 
 namespace UPSGuard.Core.Config;
 
@@ -78,6 +79,9 @@ public static class ConfigStore
 
     public static void Normalise(AppConfig config)
     {
+        config.Plug.ExtraHosts ??= new List<string>();
+        config.Plug.Labels ??= new Dictionary<string, string>();
+        config.Plug.Macs ??= new Dictionary<string, string>();
         config.Plug.Host = (config.Plug.Host ?? "").Trim();
         config.Plug.ExtraHosts = config.Plug.ExtraHosts
             .Select(h => (h ?? "").Trim())
@@ -86,6 +90,13 @@ public static class ConfigStore
             .ToList();
         if (config.Plug.Ports.Count == 0)
             config.Plug.Ports = new List<int> { 80, 443 };
+        config.Plug.Mac = ProbeClient.NormaliseMac(config.Plug.Mac);
+        config.Plug.Macs = config.Plug.Macs
+            .Where(pair => pair.Key.Trim().Length > 0)
+            .Select(pair => (Host: pair.Key.Trim(), Mac: ProbeClient.NormaliseMac(pair.Value)))
+            .Where(pair => pair.Mac is not null)
+            .GroupBy(pair => pair.Host, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.Last().Mac!);
         config.Plug.TimeoutSeconds = Math.Clamp(config.Plug.TimeoutSeconds, 0.2, 30);
 
         config.Detection.PollIntervalSeconds =

@@ -237,8 +237,9 @@ public partial class App : System.Windows.Application
         _instanceMutex = new Mutex(true, AppPaths.SingleInstanceName(), out var isFirst);
         if (!isFirst)
         {
-            // A second launch just asks the running copy to show its window.
-            File.WriteAllText(AppPaths.ShowFile, DateTime.Now.ToString("O"));
+            // A second launch asks the running copy to show a window.
+            var request = args.Has("--settings") ? AppPaths.SettingsFile : AppPaths.ShowFile;
+            File.WriteAllText(request, DateTime.Now.ToString("O"));
             Shutdown();
             return;
         }
@@ -263,6 +264,7 @@ public partial class App : System.Windows.Application
         _tray = new TrayIcon(_service, Logger);
         _tray.OpenRequested += (_, _) => ShowWindow();
         _tray.SettingsRequested += (_, _) => ShowSettings();
+        _tray.LiveLogRequested += (_, _) => ShowLiveLog();
         _tray.ExitRequested += (_, _) => ExitApp();
 
         _window = new MainWindow(_service, Logger);
@@ -279,14 +281,53 @@ public partial class App : System.Windows.Application
 
         _tray.Show();
 
+        // A fresh install has no sensor yet. Ask for the initial address, then
+        // the app can learn the MAC and start monitoring.
+        if (string.IsNullOrWhiteSpace(config.Plug.Host) && !args.Has("--settings"))
+        {
+            _window.Hide();
+            ShowSettings();
+        }
+
         if (args.Has("--settings"))
         {
             _window.Hide();
             ShowSettings();
         }
 
+        // Another launch cannot create a second tray; it drops a request file.
+        var requests = new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromSeconds(1),
+        };
+        requests.Tick += (_, _) =>
+        {
+            if (File.Exists(AppPaths.SettingsFile))
+            {
+                TryDelete(AppPaths.SettingsFile);
+                ShowSettings();
+            }
+            if (File.Exists(AppPaths.ShowFile))
+            {
+                TryDelete(AppPaths.ShowFile);
+                ShowWindow();
+            }
+        };
+        requests.Start();
+
         if (wasHeadless)
             Logger.Info("Took over from the boot monitor");
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (IOException)
+        {
+        }
     }
 
     private void ShowSettings()
@@ -304,6 +345,19 @@ public partial class App : System.Windows.Application
         }
         var settings = new SettingsWindow(_service, Logger);
         settings.Show();
+    }
+
+    private void ShowLiveLog()
+    {
+        foreach (Window window in Windows)
+        {
+            if (window is LogWindow existing)
+            {
+                existing.Activate();
+                return;
+            }
+        }
+        new LogWindow().Show();
     }
 
     /// <summary>Remove every trace of UPSGuard for the uninstaller.</summary>

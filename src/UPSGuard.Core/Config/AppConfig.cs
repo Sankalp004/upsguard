@@ -28,6 +28,7 @@ public sealed class PlugConfig
     [JsonPropertyName("macs")] public Dictionary<string, string> Macs { get; set; } = new();
     [JsonPropertyName("ports")] public List<int> Ports { get; set; } = new() { 80, 443 };
     [JsonPropertyName("mac")] public string? Mac { get; set; }
+    [JsonPropertyName("track_by_mac")] public bool TrackByMac { get; set; } = true;
     [JsonPropertyName("ping_enabled")] public bool PingEnabled { get; set; } = true;
     [JsonPropertyName("timeout_seconds")] public double TimeoutSeconds { get; set; } = 1.5;
 

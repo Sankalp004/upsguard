@@ -32,12 +32,16 @@ public partial class SettingsWindow : Window
 
     // Plugs
     private TextBox _host = null!;
+    private TextBox _name = null!;
     private TextBox _extra = null!;
     private TextBox _mac = null!;
+    private CheckBox _trackByMac = null!;
     private TextBox _timeout = null!;
     private CheckBox _ping = null!;
     private TextBlock _checkStatus = null!;
     private Button _checkButton = null!;
+    private string _macLearnedFor = "";
+    private bool _macBusy;
     private readonly ObservableCollection<PlugNameRow> _nameRows = new();
     private ListView _names = null!;
 
@@ -73,10 +77,10 @@ public partial class SettingsWindow : Window
     private TextBlock _dndStatus = null!;
     private readonly CheckBox[] _dayBoxes = new CheckBox[7];
     private CheckBox _tgOn = null!;
-    private TextBox _tgToken = null!;
     private TextBox _tgChat = null!;
     private TextBox _tgOwner = null!;
     private CheckBox _tgCancel = null!;
+    private Grid _tgToken = null!;
     private Grid _tgExec = null!;
     private Grid _tgExecAdmin = null!;
     private UserEditor _users = null!;
@@ -91,7 +95,7 @@ public partial class SettingsWindow : Window
     private TextBox _mailPort = null!;
     private CheckBox _mailTls = null!;
     private TextBox _mailUser = null!;
-    private TextBox _mailPass = null!;
+    private Grid _mailPass = null!;
     private TextBox _mailFrom = null!;
     private TextBox _mailTo = null!;
 
@@ -195,12 +199,17 @@ public partial class SettingsWindow : Window
     {
         var panel = Panel();
         var box = Section(panel, "Mains sensors",
-            "An outage is declared only when every plug below stops answering. " +
-            "Add wall-powered plugs only - never a plug on the UPS output: it stays " +
+            "An outage is declared only when every sensor below stops answering. " +
+            "A sensor can be a smart plug, the router, a NAS - anything that loses " +
+            "power with the mains. Never add a device on the UPS output: it stays " +
             "alive during an outage and would hide it.");
 
-        _host = box.Entry("Primary plug (IP or hostname)", _config.Plug.Host);
-        _extra = box.Entry("More plugs (comma separated)",
+        _host = box.Entry("Initial address (IP or hostname)", _config.Plug.Host,
+            "Enter the address once. UPSGuard reads the device's hardware address " +
+            "(MAC) and then follows the MAC, so a new DHCP address is not an outage.");
+        _name = box.Entry("Name", PrimaryName(),
+            "What is this sensor? For example: 16A plug, router, NAS.");
+        _extra = box.Entry("More sensors (comma separated)",
             string.Join(", ", _config.Plug.ExtraHosts));
 
         // The names table is managed with a few buttons underneath.
@@ -243,7 +252,7 @@ public partial class SettingsWindow : Window
         namesWrap.Children.Add(nameButtons);
         namesWrap.Children.Add(new TextBlock
         {
-            Text = "Names follow the plug's MAC, not its IP, so a router reboot that " +
+            Text = "Names follow the sensor's MAC, not its IP, so a router reboot that " +
                    "changes the address keeps the name.",
             Foreground = new SolidColorBrush(Color.FromRgb(0x6B, 0x72, 0x80)),
             FontSize = 11.5,
@@ -252,12 +261,46 @@ public partial class SettingsWindow : Window
         });
         box.Full(namesWrap);
 
-        _mac = box.Entry("Expected MAC (optional)", _config.Plug.Mac ?? "");
-        _timeout = box.Spin("Probe timeout", _config.Plug.TimeoutSeconds, "seconds");
-        _ping = box.Check("Also ping the plugs (ICMP)", _config.Plug.PingEnabled);
+        // MAC is learned from the initial address, then used to follow the device.
+        _mac = new TextBox
+        {
+            Text = _config.Plug.Mac ?? "",
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Padding = new Thickness(6, 4, 6, 4),
+        };
+        var macRow = new Grid();
+        macRow.ColumnDefinitions.Add(new ColumnDefinition
+        {
+            Width = new GridLength(1, GridUnitType.Star),
+        });
+        macRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        macRow.Children.Add(_mac);
+        var detect = Button("Detect MAC", DetectMac, 8);
+        Grid.SetColumn(detect, 1);
+        macRow.Children.Add(detect);
+        box.Add("Hardware address (MAC)", macRow,
+            "Read automatically from the initial address. Monitoring follows this MAC, " +
+            "so the router can hand out a new IP without triggering an outage.");
 
+        _trackByMac = box.Check("Follow this sensor if its IP changes",
+            _config.Plug.TrackByMac,
+            "Recommended. The MAC stays the same even when DHCP gives a new address.");
+        _timeout = box.Spin("Probe timeout", _config.Plug.TimeoutSeconds, "seconds");
+        _ping = box.Check("Also ping the sensors (ICMP)", _config.Plug.PingEnabled);
+
+        _macLearnedFor = ProbeClient.NormaliseMac(_mac.Text) is not null
+            ? _config.Plug.Host.Trim()
+            : "";
         _host.TextChanged += (_, _) => FillNames(keep: true);
+        _host.LostFocus += async (_, _) => await AutoLearnMacAsync();
         _extra.TextChanged += (_, _) => FillNames(keep: true);
+        _name.TextChanged += (_, _) => SyncPrimaryRow();
+        _mac.TextChanged += (_, _) =>
+        {
+            // A hand-typed MAC is the user's choice; do not overwrite it.
+            if (ProbeClient.NormaliseMac(_mac.Text) is not null)
+                _macLearnedFor = _host.Text.Trim();
+        };
 
         var check = Section(panel, "Connection test");
         _checkStatus = new TextBlock
@@ -267,11 +310,36 @@ public partial class SettingsWindow : Window
             Margin = new Thickness(0, 2, 0, 8),
         };
         check.Full(_checkStatus);
-        _checkButton = Button("Check plugs now", CheckNow);
+        _checkButton = Button("Check sensors now", CheckNow);
         check.Full(_checkButton);
 
         FillNames(keep: false);
-        AddTab("Plugs", panel);
+        AddTab("Sensors", panel);
+    }
+
+    /// <summary>The name currently saved for the primary sensor.</summary>
+    private string PrimaryName()
+    {
+        var host = _config.Plug.Host.Trim();
+        if (host.Length == 0)
+            return "";
+        var mac = ProbeClient.NormaliseMac(_config.Plug.Mac)
+                  ?? ProbeClient.NormaliseMac(_config.Plug.Macs.GetValueOrDefault(host));
+        if (mac is not null && _config.Plug.Labels.TryGetValue(mac, out var byMac))
+            return byMac;
+        return _config.Plug.Labels.TryGetValue(host, out var byHost) ? byHost : "";
+    }
+
+    /// <summary>Keep the primary row in the table in step with the Name field.</summary>
+    private void SyncPrimaryRow()
+    {
+        if (_name is null || _nameRows.Count == 0)
+            return;
+        var host = _host.Text.Trim();
+        var row = _nameRows.FirstOrDefault(candidate =>
+            string.Equals(candidate.Host, host, StringComparison.OrdinalIgnoreCase));
+        if (row is not null)
+            row.Name = _name.Text[..Math.Min(32, _name.Text.Length)];
     }
 
     private static Button Button(string text, Action action, double leftMargin = 0)
@@ -328,10 +396,13 @@ public partial class SettingsWindow : Window
 
         _nameRows.Clear();
         var number = 1;
+        var primary = _host.Text.Trim();
         foreach (var host in CurrentHosts())
         {
             var mac = MacFor(host);
-            var name = previous.TryGetValue(host, out var kept) ? kept : LabelFor(host, mac);
+            var name = string.Equals(host, primary, StringComparison.OrdinalIgnoreCase)
+                ? _name?.Text ?? LabelFor(host, mac)
+                : previous.TryGetValue(host, out var kept) ? kept : LabelFor(host, mac);
             _nameRows.Add(new PlugNameRow
             {
                 Number = number++,
@@ -346,21 +417,106 @@ public partial class SettingsWindow : Window
     {
         if (_names.SelectedItem is not PlugNameRow row)
         {
-            MessageBox.Show(this, "Select a plug in the list first.", "Pick a plug",
+            MessageBox.Show(this, "Select a sensor in the list first.", "Pick a sensor",
                 MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        var value = TextPrompt.Ask(this, "Name this plug",
+        var value = TextPrompt.Ask(this, "Name this sensor",
             $"What should {row.Host} be called?", row.Name);
         if (value is null)
             return;
         row.Name = value[..Math.Min(32, value.Length)];
+        if (string.Equals(row.Host, _host.Text.Trim(), StringComparison.OrdinalIgnoreCase))
+            _name.Text = row.Name;
     }
 
     private void ClearSelected()
     {
-        if (_names.SelectedItem is PlugNameRow row)
-            row.Name = "";
+        if (_names.SelectedItem is not PlugNameRow row)
+            return;
+        row.Name = "";
+        if (string.Equals(row.Host, _host.Text.Trim(), StringComparison.OrdinalIgnoreCase))
+            _name.Text = "";
+    }
+
+    /// <summary>Manual button: read the MAC now and report the result.</summary>
+    private void DetectMac() => _ = LearnMacAsync(_host.Text.Trim(), announce: true);
+
+    /// <summary>
+    /// Runs when the address field loses focus. A new or changed address gets its
+    /// MAC read automatically, so the user does not have to remember a button.
+    /// </summary>
+    private async Task AutoLearnMacAsync()
+    {
+        if (!IsLoaded || _macBusy)
+            return;
+        var host = _host.Text.Trim();
+        if (host.Length == 0)
+            return;
+        var current = ProbeClient.NormaliseMac(_mac.Text);
+        if (current is not null &&
+            string.Equals(host, _macLearnedFor, StringComparison.OrdinalIgnoreCase))
+            return;
+        await LearnMacAsync(host, announce: false);
+    }
+
+    /// <summary>Ask the device for its MAC and store it for IP-independent tracking.</summary>
+    private async Task LearnMacAsync(string host, bool announce)
+    {
+        if (host.Length == 0)
+        {
+            if (announce)
+            {
+                MessageBox.Show(this, "Enter the sensor's initial IP address first.",
+                    "No address", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            return;
+        }
+        if (_macBusy)
+            return;
+
+        _macBusy = true;
+        if (_checkButton is not null)
+            _checkButton.IsEnabled = false;
+        _checkStatus.Text = $"Reading the MAC from {host} ...";
+        try
+        {
+            var timeout = Math.Clamp(ParseDouble(_timeout.Text, 1.5), 0.5, 10);
+            var ping = _ping.IsChecked == true;
+            var result = await new ProbeClient().ProbeHostAsync(
+                host, _config.Plug.Ports, timeout, ping);
+            var learned = ProbeClient.NormaliseMac(result.Mac);
+            if (learned is not null)
+            {
+                _mac.Text = learned;
+                _macLearnedFor = host;
+                _config.Plug.Macs[host] = learned;
+                _checkStatus.Text = $"Learned {learned} from {host}. " +
+                                    "Monitoring will follow this MAC from now on.";
+                FillNames(keep: true);
+            }
+            else if (result.Reachable)
+            {
+                _checkStatus.Text = $"Reached {host} but could not read its MAC. " +
+                                    "Enter it manually from the device's admin page.";
+            }
+            else
+            {
+                _checkStatus.Text = $"Could not reach {host}: {result.Describe()}. " +
+                                    "Check the address and that this PC is on the same LAN.";
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.Warn($"Could not read the MAC from {host}: {ex.Message}");
+            _checkStatus.Text = $"Could not read the MAC: {ex.Message}";
+        }
+        finally
+        {
+            _macBusy = false;
+            if (_checkButton is not null)
+                _checkButton.IsEnabled = true;
+        }
     }
 
     private void CheckNow()
@@ -413,6 +569,15 @@ public partial class SettingsWindow : Window
                         var learned = ProbeClient.NormaliseMac(result.Mac);
                         if (result.Host.Length > 0 && learned is not null)
                             _config.Plug.Macs[result.Host] = learned;
+                    }
+                    var primaryHost = _host.Text.Trim();
+                    var primaryResult = group.Results.FirstOrDefault(result =>
+                        string.Equals(result.Host, primaryHost, StringComparison.OrdinalIgnoreCase));
+                    var primaryMac = ProbeClient.NormaliseMac(primaryResult?.Mac);
+                    if (primaryMac is not null && _mac.Text.Trim().Length == 0)
+                    {
+                        _mac.Text = primaryMac;
+                        _macLearnedFor = primaryHost;
                     }
                     FillNames(keep: true);
                 }
@@ -546,7 +711,8 @@ public partial class SettingsWindow : Window
         var tg = Section(panel, "Telegram (alerts + remote control)",
             "Send /menu to the bot for buttons. Only the owner id below may command it.");
         _tgOn = tg.Check("Enable Telegram", telegram.Enabled);
-        _tgToken = tg.Entry("Bot token", telegram.BotToken);
+        _tgToken = tg.SecretEntry("Bot token", telegram.BotToken,
+            "Hidden by default. Press Show to reveal it.");
         _tgChat = tg.Entry("Chat id (where alerts go)", telegram.ChatId);
         _tgOwner = tg.Entry("Owner id (only this account may control)", telegram.OwnerId);
         _tgCancel = tg.Check("Allow cancel from the phone (button and /cancel)",
@@ -564,7 +730,7 @@ public partial class SettingsWindow : Window
             Margin = new Thickness(0, 10, 0, 0),
         };
         tg.Full(peopleLabel);
-        _users = new UserEditor(telegram, () => _tgToken.Text) { Height = 170 };
+        _users = new UserEditor(telegram, () => SecretValue(_tgToken)) { Height = 170 };
         tg.Full(_users);
         tg.Full(new TextBlock
         {
@@ -595,7 +761,7 @@ public partial class SettingsWindow : Window
         _mailPort = mailBox.Spin("Port", mail.Port);
         _mailTls = mailBox.Check("Use STARTTLS", mail.StartTls);
         _mailUser = mailBox.Entry("Username", mail.Username);
-        _mailPass = mailBox.Entry("Password / app password", mail.Password, secret: true);
+        _mailPass = mailBox.SecretEntry("Password / app password", mail.Password);
         _mailFrom = mailBox.Entry("From address", mail.From);
         _mailTo = mailBox.Entry("To address", mail.To);
 
@@ -674,13 +840,26 @@ public partial class SettingsWindow : Window
     {
         try
         {
-            if (!File.Exists(target) && !Directory.Exists(target))
+            if (Directory.Exists(target))
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{target}\"")
+                {
+                    UseShellExecute = true,
+                });
+                return;
+            }
+            if (!File.Exists(target))
             {
                 MessageBox.Show(this, $"{target} does not exist yet.", "Not found",
                     MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
-            Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+            // Open the raw JSON in Notepad instead of relying on the .json
+            // file association, which may be unset or point at a browser.
+            Process.Start(new ProcessStartInfo("notepad.exe", $"\"{target}\"")
+            {
+                UseShellExecute = true,
+            });
         }
         catch (Exception ex)
         {
@@ -740,8 +919,12 @@ public partial class SettingsWindow : Window
 
     // -- save ---------------------------------------------------------------- #
 
-    private void Save_Click(object sender, RoutedEventArgs e)
+    private async void Save_Click(object sender, RoutedEventArgs e)
     {
+        // If the address is new and the MAC is not known yet, learn it before
+        // saving so the first save already enables IP-independent tracking.
+        await AutoLearnMacAsync();
+
         var problem = Collect();
         if (problem is not null)
         {
@@ -824,7 +1007,8 @@ public partial class SettingsWindow : Window
         _config.Plug.Macs = _nameRows
             .Where(row => row.Mac.Length > 0)
             .ToDictionary(row => row.Host, row => row.Mac);
-        _config.Plug.Mac = string.IsNullOrWhiteSpace(_mac.Text) ? null : _mac.Text.Trim();
+        _config.Plug.Mac = ProbeClient.NormaliseMac(_mac.Text);
+        _config.Plug.TrackByMac = _trackByMac.IsChecked == true;
         _config.Plug.TimeoutSeconds = Math.Clamp(ParseDouble(_timeout.Text, 1.5), 0.5, 10);
         _config.Plug.PingEnabled = _ping.IsChecked == true;
 
@@ -857,7 +1041,7 @@ public partial class SettingsWindow : Window
 
         var telegram = _config.Notify.Channels.Telegram;
         telegram.Enabled = _tgOn.IsChecked == true;
-        telegram.BotToken = _tgToken.Text.Trim();
+        telegram.BotToken = SecretValue(_tgToken).Trim();
         telegram.ChatId = _tgChat.Text.Trim();
         telegram.OwnerId = _tgOwner.Text.Trim();
         telegram.AllowCancel = _tgCancel.IsChecked == true;
@@ -890,7 +1074,7 @@ public partial class SettingsWindow : Window
         mail.Port = Math.Max(1, ParseInt(_mailPort.Text, 587));
         mail.StartTls = _mailTls.IsChecked == true;
         mail.Username = _mailUser.Text.Trim();
-        mail.Password = _mailPass.Text;
+        mail.Password = SecretValue(_mailPass);
         mail.From = _mailFrom.Text.Trim();
         mail.To = _mailTo.Text.Trim();
 
@@ -899,7 +1083,7 @@ public partial class SettingsWindow : Window
 
         // -- validation ------------------------------------------------------ #
         if (_config.Plug.Host.Length == 0)
-            return "Enter the primary plug's IP address first.";
+            return "Enter the primary sensor's initial address first.";
         if (telegram.Enabled)
         {
             if (telegram.BotToken.Length == 0)

@@ -148,9 +148,13 @@ public sealed class ProbeClient : IProbeClient
             };
         }
 
-        var tasks = unique.Select(host =>
+        var tasks = unique.Select((host, index) =>
         {
-            var wanted = macs.TryGetValue(host, out var mapped) ? mapped : expectedMac;
+            // The expected MAC belongs to the primary sensor only. Applying it to
+            // every host would mark a second sensor down for having its own MAC.
+            var wanted = macs.TryGetValue(host, out var mapped)
+                ? mapped
+                : index == 0 ? expectedMac : null;
             return ProbeHostAsync(host, ports, timeoutSeconds, pingEnabled, wanted, detailed, token);
         });
 

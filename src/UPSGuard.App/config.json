@@ -9,6 +9,7 @@
       443
     ],
     "mac": "",
+    "track_by_mac": true,
     "ping_enabled": true,
     "timeout_seconds": 1.5
   },

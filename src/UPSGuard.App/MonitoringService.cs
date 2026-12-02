@@ -105,6 +105,7 @@ public sealed class MonitoringService : IBotHost, IDisposable
     public string LastExitText => ExitMarkerStore.DescribePrevious(_previousExit);
     public int PendingAlerts => _dispatcher?.PendingSpoolCount() ?? 0;
     public bool TimerEnabled => !File.Exists(AppPaths.TimerOffFile);
+    public bool OverlayEnabled => _config.Notify.DesktopOverlay;
     public bool DryRun => _config.DryRun;
     public bool ReadOnlyExec => _config.Notify.ReadOnly;
     public bool IsElevated
@@ -334,6 +335,16 @@ public sealed class MonitoringService : IBotHost, IDisposable
         _log.Info($"Shutdown delay set to {seconds:0}s");
     }
 
+    public void SetOverlay(bool enabled)
+    {
+        lock (_configGate)
+            _config.Notify.DesktopOverlay = enabled;
+        if (!enabled)
+            AlertWindow.HideOverlay();
+        SaveConfig();
+        _log.Warn($"Full-screen alert {(enabled ? "on" : "off")}");
+    }
+
     public void SetReadOnly(bool enabled)
     {
         lock (_configGate)
@@ -401,6 +412,60 @@ public sealed class MonitoringService : IBotHost, IDisposable
         SaveConfig();
         _log.Warn($"Plug {chosen.Host} renamed to '{name}'");
         return $"Done - {chosen.Host} is now called <b>{Alert.EscapeHtml(name)}</b>.";
+    }
+
+    /// <summary>Probe every configured sensor once, for the tray menu.</summary>
+    public string CheckNow()
+    {
+        var plug = _config.Plug;
+        var hosts = plug.AllHosts().ToList();
+        if (hosts.Count == 0)
+            return "No sensors are configured yet.";
+        try
+        {
+            GroupResult Probe() => new ProbeClient().ProbeGroupAsync(
+                hosts, plug.Ports, plug.TimeoutSeconds, plug.PingEnabled,
+                plug.Macs, plug.Mac, plug.Labels, detailed: false)
+                .GetAwaiter().GetResult();
+
+            var group = Probe();
+            if (!group.Reachable && plug.TrackByMac &&
+                ProbeClient.NormaliseMac(plug.Mac) is { } mac)
+            {
+                var moved = new PlugLocator().FindHostByMacAsync(mac)
+                    .GetAwaiter().GetResult();
+                if (moved is not null &&
+                    !hosts.Contains(moved, StringComparer.OrdinalIgnoreCase))
+                {
+                    hosts.Add(moved);
+                    _log.Warn($"Sensor {mac} moved to {moved}; following its MAC");
+                    group = Probe();
+                }
+            }
+
+            var up = group.Results.Count(result => result.Reachable);
+            return group.Reachable
+                ? $"ONLINE - {up}/{group.Results.Count} sensors answered."
+                : "DOWN - no sensor answered (mains power lost?).";
+        }
+        catch (Exception ex)
+        {
+            _log.Error("Manual sensor check failed", ex);
+            return $"Check failed: {ex.Message}";
+        }
+    }
+
+    /// <summary>Send a one-off alert through the configured remote channels.</summary>
+    public async Task<bool> SendTestNotificationAsync()
+    {
+        var dispatcher = _dispatcher;
+        if (dispatcher is null || !dispatcher.HasChannels)
+            return false;
+        var alert = new Alert("UPSGuard test alert",
+            $"{Environment.MachineName}: remote alerts are wired up correctly.",
+            "info", "test");
+        return await dispatcher.SendNowAsync(alert, TimeSpan.FromSeconds(30))
+            .ConfigureAwait(false);
     }
 
     private static string Shorten(string text) => text[..Math.Min(32, text.Length)];

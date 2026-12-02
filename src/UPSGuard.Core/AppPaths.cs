@@ -42,6 +42,7 @@ public static class AppPaths
     public static string UiFile => Path.Combine(RuntimeDir, "tray-app.json");
     public static string TakeoverFile => Path.Combine(RuntimeDir, "takeover.request");
     public static string ShowFile => Path.Combine(RuntimeDir, "show.request");
+    public static string SettingsFile => Path.Combine(RuntimeDir, "settings.request");
     public static string QuietFile => Path.Combine(RuntimeDir, "quiet.json");
     public static string OutboxFile => Path.Combine(RuntimeDir, "outbox.jsonl");
     public static string LastExitFile => Path.Combine(RuntimeDir, "last-exit.json");

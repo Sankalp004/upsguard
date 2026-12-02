@@ -25,8 +25,20 @@ internal sealed class FormBuilder
 
     public Grid Grid => _grid;
 
+    /// <summary>
+    /// A Grid has no rows until they are declared, and Grid.Row is clamped to the
+    /// last row. Without this every control lands in row 0 and they overlap, so
+    /// make sure each row we address exists before placing anything in it.
+    /// </summary>
+    private void EnsureRow(int row)
+    {
+        while (_grid.RowDefinitions.Count <= row)
+            _grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+    }
+
     public void Add(string label, FrameworkElement control, string? hint = null)
     {
+        EnsureRow(_row);
         var text = new TextBlock
         {
             Text = label,
@@ -46,6 +58,7 @@ internal sealed class FormBuilder
 
         if (hint is not null)
         {
+            EnsureRow(_row);
             var hintBlock = new TextBlock
             {
                 Text = hint,
@@ -63,6 +76,7 @@ internal sealed class FormBuilder
 
     public void Full(FrameworkElement control, string? hint = null)
     {
+        EnsureRow(_row);
         Grid.SetRow(control, _row);
         Grid.SetColumn(control, 0);
         Grid.SetColumnSpan(control, 2);
@@ -71,6 +85,7 @@ internal sealed class FormBuilder
         _row++;
         if (hint is not null)
         {
+            EnsureRow(_row);
             var hintBlock = new TextBlock
             {
                 Text = hint,
@@ -87,7 +102,7 @@ internal sealed class FormBuilder
         }
     }
 
-    public TextBox Entry(string label, string value, bool secret = false, string? hint = null)
+    public TextBox Entry(string label, string value, string? hint = null)
     {
         var box = new TextBox
         {
@@ -95,10 +110,6 @@ internal sealed class FormBuilder
             VerticalContentAlignment = VerticalAlignment.Center,
             Padding = new Thickness(6, 4, 6, 4),
         };
-        if (secret)
-        {
-            box.FontFamily = new FontFamily("Consolas");
-        }
         Add(label, box, hint);
         return box;
     }
@@ -111,35 +122,38 @@ internal sealed class FormBuilder
             Password = value,
             Padding = new Thickness(6, 4, 6, 4),
         };
-        var reveal = new Button
-        {
-            Content = "Show",
-            Padding = new Thickness(8, 2, 8, 2),
-            Margin = new Thickness(6, 0, 0, 0),
-        };
-        var pair = new Grid();
-        pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        pair.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        pair.Children.Add(box);
-        Grid.SetColumn(reveal, 1);
-        pair.Children.Add(reveal);
-
         var plain = new TextBox
         {
             Text = value,
             Visibility = Visibility.Collapsed,
             Padding = new Thickness(6, 4, 6, 4),
         };
-        var stack = new Grid();
-        stack.Children.Add(pair);
-        stack.Children.Add(plain);
+        var reveal = new Button
+        {
+            Content = "Show",
+            Padding = new Thickness(8, 2, 8, 2),
+            Margin = new Thickness(6, 0, 0, 0),
+        };
+
+        // The two inputs share one cell; the toggle button lives beside them so
+        // it stays reachable while the plain-text view is showing.
+        var content = new Grid();
+        content.Children.Add(box);
+        content.Children.Add(plain);
+
+        var outer = new Grid();
+        outer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        outer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        outer.Children.Add(content);
+        Grid.SetColumn(reveal, 1);
+        outer.Children.Add(reveal);
+
         reveal.Click += (_, _) =>
         {
             if (box.Visibility == Visibility.Visible)
             {
                 plain.Text = box.Password;
                 box.Visibility = Visibility.Collapsed;
-                pair.Visibility = Visibility.Collapsed;
                 plain.Visibility = Visibility.Visible;
                 reveal.Content = "Hide";
             }
@@ -147,20 +161,20 @@ internal sealed class FormBuilder
             {
                 box.Password = plain.Text;
                 plain.Visibility = Visibility.Collapsed;
-                pair.Visibility = Visibility.Visible;
                 box.Visibility = Visibility.Visible;
                 reveal.Content = "Show";
             }
         };
 
-        Add(label, stack, hint);
+        Add(label, outer, hint);
         // Store the two inputs on the control so the caller can read either one.
-        stack.Tag = new SecretPair(box, plain);
-        return stack;
+        outer.Tag = new SecretPair(box, plain);
+        return outer;
     }
 
     public CheckBox Check(string label, bool value, string? hint = null)
     {
+        EnsureRow(_row);
         var box = new CheckBox
         {
             Content = label,
@@ -175,6 +189,7 @@ internal sealed class FormBuilder
         _row++;
         if (hint is not null)
         {
+            EnsureRow(_row);
             var hintBlock = new TextBlock
             {
                 Text = hint,

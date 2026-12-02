@@ -42,6 +42,7 @@ public sealed class Monitor
 {
     private readonly IProbeClient _probe;
     private readonly Log _log;
+    private readonly Func<string, CancellationToken, Task<string?>> _locateByMac;
     private readonly object _gate = new();
 
     private AppConfig _config;
@@ -51,12 +52,17 @@ public sealed class Monitor
     private readonly Dictionary<string, DateTimeOffset> _downSince = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _partialAlerted = new(StringComparer.OrdinalIgnoreCase);
     private DateTimeOffset _lanDownSince = DateTimeOffset.MinValue;
+    private string? _resolvedPrimaryHost;
+    private DateTimeOffset _lastMacLookup = DateTimeOffset.MinValue;
 
-    public Monitor(AppConfig config, Log log, IProbeClient? probe = null)
+    public Monitor(AppConfig config, Log log, IProbeClient? probe = null,
+        Func<string, CancellationToken, Task<string?>>? locateByMac = null)
     {
         _config = config;
         _log = log;
         _probe = probe ?? new ProbeClient();
+        _locateByMac = locateByMac ?? ((mac, token) =>
+            new PlugLocator().FindHostByMacAsync(mac, token));
     }
 
     public MonitorSnapshot Snapshot { get; private set; } = new();
@@ -76,8 +82,12 @@ public sealed class Monitor
 
     public async Task RunAsync(CancellationToken token)
     {
+        var mac = ProbeClient.NormaliseMac(_config.Plug.Mac);
+        var follow = mac is not null && _config.Plug.TrackByMac
+            ? $" (following MAC {mac} across IP changes)"
+            : "";
         _log.Info($"Monitor started: {string.Join(", ", _config.Plug.AllHosts())} " +
-                  $"every {_config.Detection.PollIntervalSeconds:0.#}s");
+                  $"every {_config.Detection.PollIntervalSeconds:0.#}s{follow}");
         while (!token.IsCancellationRequested)
         {
             try
@@ -138,18 +148,38 @@ public sealed class Monitor
     {
         var plug = _config.Plug;
         var detection = _config.Detection;
-        var group = await _probe.ProbeGroupAsync(
-            plug.AllHosts(),
-            plug.Ports,
-            plug.TimeoutSeconds,
-            plug.PingEnabled,
-            plug.Macs,
-            plug.Mac,
-            plug.Labels,
-            token: token).ConfigureAwait(false);
+        var hosts = plug.AllHosts().ToList();
+        if (!string.IsNullOrEmpty(_resolvedPrimaryHost) &&
+            !hosts.Contains(_resolvedPrimaryHost, StringComparer.OrdinalIgnoreCase))
+            hosts.Add(_resolvedPrimaryHost);
+
+        async Task<GroupResult> ProbeHostsAsync(IReadOnlyList<string> targets) =>
+            await _probe.ProbeGroupAsync(
+                targets, plug.Ports, plug.TimeoutSeconds, plug.PingEnabled,
+                plug.Macs, plug.Mac, plug.Labels, token: token).ConfigureAwait(false);
+
+        var group = await ProbeHostsAsync(hosts).ConfigureAwait(false);
+        var now = DateTimeOffset.UtcNow;
+
+        // A DHCP change is not an outage. If the configured address stopped
+        // answering, find the sensor by its MAC (rate limited) and probe that.
+        if (!group.Reachable && plug.TrackByMac &&
+            ProbeClient.NormaliseMac(plug.Mac) is { } wantedMac &&
+            now - _lastMacLookup > TimeSpan.FromSeconds(45))
+        {
+            _lastMacLookup = now;
+            var moved = await _locateByMac(wantedMac, token).ConfigureAwait(false);
+            if (moved is not null &&
+                !hosts.Contains(moved, StringComparer.OrdinalIgnoreCase))
+            {
+                _resolvedPrimaryHost = moved;
+                hosts.Add(moved);
+                _log.Warn($"Sensor {wantedMac} moved to {moved}; following its MAC");
+                group = await ProbeHostsAsync(hosts).ConfigureAwait(false);
+            }
+        }
 
         var lanDown = await LanDownAsync(token).ConfigureAwait(false);
-        var now = DateTimeOffset.UtcNow;
 
         if (group.Reachable)
         {
@@ -181,7 +211,7 @@ public sealed class Monitor
                     State = MonitorState.Online,
                     LastGroup = group,
                     LastPollUtc = now,
-                    Detail = group.Results.Count > 1 ? "all devices reachable" : "plug reachable",
+                    Detail = group.Results.Count > 1 ? "all sensors reachable" : "sensor reachable",
                 });
             }
 
@@ -267,9 +297,7 @@ public sealed class Monitor
         {
             _log.Info($"Threshold reached - confirming in {wait.TotalSeconds:0.#}s");
             await Task.Delay(wait, token).ConfigureAwait(false);
-            group = await _probe.ProbeGroupAsync(
-                plug.AllHosts(), plug.Ports, plug.TimeoutSeconds, plug.PingEnabled,
-                plug.Macs, plug.Mac, plug.Labels, token: token).ConfigureAwait(false);
+            group = await ProbeHostsAsync(hosts).ConfigureAwait(false);
         }
 
         if (group.Reachable)
@@ -300,7 +328,7 @@ public sealed class Monitor
         OutageDetected?.Invoke(this, new OutageEventArgs
         {
             Group = group,
-            Reason = lanDown ? "LAN and plug unreachable" : "plug unreachable",
+            Reason = lanDown ? "LAN and sensor unreachable" : "sensor unreachable",
         });
         PollCompleted?.Invoke(this, EventArgs.Empty);
     }

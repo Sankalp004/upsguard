@@ -14,7 +14,7 @@
 
         <StackPanel Grid.Row="0" Margin="16,14,16,2">
             <TextBlock Text="UPSGuard" FontSize="22" FontWeight="SemiBold" />
-            <TextBlock Text="Watches your smart plugs and protects this PC when mains power fails. Changes apply as soon as you save."
+            <TextBlock Text="Watches your mains-powered sensors and protects this PC when power fails. Changes apply as soon as you save."
                        Foreground="#4B5563" TextWrapping="Wrap" Margin="0,2,0,0" />
         </StackPanel>
 

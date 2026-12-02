@@ -10,6 +10,7 @@ public class MonitorTests
     private sealed class FakeProbe : IProbeClient
     {
         public bool Reachable { get; set; } = true;
+        public string? ReachableHost { get; set; }
         public int GroupCalls { get; private set; }
 
         public Task<ProbeResult> ProbeHostAsync(
@@ -24,31 +25,40 @@ public class MonitorTests
             bool detailed = false, CancellationToken token = default)
         {
             GroupCalls++;
+            var results = hosts.Select(host => new ProbeResult
+            {
+                Host = host,
+                Reachable = ReachableHost is not null
+                    ? string.Equals(host, ReachableHost, StringComparison.OrdinalIgnoreCase)
+                    : Reachable,
+                OpenPorts = new[] { 80 },
+            }).ToArray();
             return Task.FromResult(new GroupResult
             {
-                Results = new[]
-                {
-                    new ProbeResult { Host = hosts[0], Reachable = Reachable, OpenPorts = new[] { 80 } },
-                },
+                Results = results,
                 Labels = labels ?? new Dictionary<string, string>(),
             });
         }
     }
 
-    private static (UPSGuard.Core.Detection.Monitor monitor, FakeProbe probe) Build(int threshold = 3)
+    private static (UPSGuard.Core.Detection.Monitor monitor, FakeProbe probe) Build(
+        int threshold = 3,
+        Action<AppConfig>? configure = null,
+        Func<string, CancellationToken, Task<string?>>? locateByMac = null)
     {
         var config = new AppConfig();
         config.Plug.Host = "10.0.0.2";
         config.Detection.FailureThreshold = threshold;
         config.Detection.ConfirmRecheckSeconds = 0;
         config.Detection.ReferenceHosts.Clear();
+        configure?.Invoke(config);
 
         var log = new Log(Path.Combine(Path.GetTempPath(), $"upsguard-test-{Guid.NewGuid():N}.log"))
         {
             Minimum = LogLevel.Error,
         };
         var probe = new FakeProbe();
-        return (new UPSGuard.Core.Detection.Monitor(config, log, probe), probe);
+        return (new UPSGuard.Core.Detection.Monitor(config, log, probe, locateByMac), probe);
     }
 
     [Fact]
@@ -126,5 +136,29 @@ public class MonitorTests
 
         Assert.Equal(1, restored);
         Assert.Equal(MonitorState.Online, monitor.Snapshot.State);
+    }
+
+    [Fact]
+    public async Task A_sensor_that_moved_to_a_new_ip_is_followed_by_mac()
+    {
+        var (monitor, probe) = Build(
+            threshold: 1,
+            configure: config =>
+            {
+                config.Plug.Mac = "d4:d6:df:bf:45:6b";
+                config.Plug.TrackByMac = true;
+            },
+            locateByMac: (_, _) => Task.FromResult<string?>("10.0.0.9"));
+        var outages = 0;
+        monitor.OutageDetected += (_, _) => outages++;
+
+        // The old address is gone, but the MAC now answers at 10.0.0.9.
+        probe.ReachableHost = "10.0.0.9";
+        await monitor.PollOnceAsync(CancellationToken.None);
+
+        Assert.Equal(0, outages);
+        Assert.Equal(MonitorState.Online, monitor.Snapshot.State);
+        Assert.Contains(monitor.Snapshot.LastGroup!.Results,
+            result => result.Host == "10.0.0.9" && result.Reachable);
     }
 }

@@ -70,6 +70,7 @@ public static class ScheduledTasks
     private const int TaskCreateOrUpdate = 6;
     private const int TaskLogonServiceAccount = 5;
     private const int FileNotFound = unchecked((int)0x80070002);
+    private const int AccessDenied = unchecked((int)0x80070005);
 
     public static bool InstallBootTask(string? exePath = null, string? dataDir = null)
     {
@@ -155,6 +156,11 @@ public static class ScheduledTasks
         catch (Exception ex) when (ex.HResult == FileNotFound)
         {
             return false;
+        }
+        catch (Exception ex) when (ex.HResult == AccessDenied)
+        {
+            // A SYSTEM task is not readable without elevation, but it does exist.
+            return true;
         }
         catch (Exception ex)
         {
