@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using System.Security;
 using Microsoft.Win32;
 
@@ -70,6 +69,7 @@ public static class ScheduledTasks
 
     private const int TaskCreateOrUpdate = 6;
     private const int TaskLogonServiceAccount = 5;
+    private const int FileNotFound = unchecked((int)0x80070002);
 
     public static bool InstallBootTask(string? exePath = null, string? dataDir = null)
     {
@@ -91,18 +91,16 @@ public static class ScheduledTasks
     {
         try
         {
-            var service = Connect();
-            var folder = service.GetFolder("\\");
-            var definition = service.NewTask(0);
+            dynamic service = Connect();
+            dynamic folder = service.GetFolder("\\");
+            dynamic definition = service.NewTask(0);
             definition.XmlText = xml;
             folder.RegisterTaskDefinition(name, definition, TaskCreateOrUpdate,
                 "SYSTEM", null, TaskLogonServiceAccount, null);
             Log.Info($"Installed the {name} scheduled task");
             return true;
         }
-        catch (Exception ex) when (ex is COMException or InvalidOperationException or
-                                       UnauthorizedAccessException or NotSupportedException or
-                                       FileNotFoundException)
+        catch (Exception ex)
         {
             Log.Error($"Could not install the {name} task: {ex.Message}");
             return false;
@@ -124,17 +122,17 @@ public static class ScheduledTasks
     {
         try
         {
-            Connect().GetFolder("\\").DeleteTask(name, 0);
+            dynamic service = Connect();
+            dynamic folder = service.GetFolder("\\");
+            folder.DeleteTask(name, 0);
             Log.Info($"Removed the {name} scheduled task");
             return true;
         }
-        catch (COMException ex) when ((uint)ex.HResult == 0x80070002)
+        catch (Exception ex) when (ex.HResult == FileNotFound)
         {
             return true; // already gone
         }
-        catch (Exception ex) when (ex is COMException or InvalidOperationException or
-                                       UnauthorizedAccessException or NotSupportedException or
-                                       FileNotFoundException)
+        catch (Exception ex)
         {
             Log.Error($"Could not remove the {name} task: {ex.Message}");
             return false;
@@ -149,23 +147,32 @@ public static class ScheduledTasks
     {
         try
         {
-            _ = Connect().GetFolder("\\").GetTask(name);
+            dynamic service = Connect();
+            dynamic folder = service.GetFolder("\\");
+            _ = folder.GetTask(name);
             return true;
         }
-        catch (Exception ex) when (ex is COMException or InvalidOperationException or
-                                       UnauthorizedAccessException or NotSupportedException or
-                                       FileNotFoundException)
+        catch (Exception ex) when (ex.HResult == FileNotFound)
         {
+            return false;
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"Could not query the {name} task: {ex.Message}");
             return false;
         }
     }
 
-    private static ITaskService Connect()
+    /// <summary>
+    /// Connect to the local Task Scheduler. Calls are late-bound by name so we
+    /// depend on the public COM surface instead of hand-rolled vtable layouts.
+    /// </summary>
+    private static dynamic Connect()
     {
-        var service = (ITaskService)Activator.CreateInstance(
-            Type.GetTypeFromProgID("Schedule.Service")
-            ?? throw new InvalidOperationException("Task Scheduler is not available"))!;
-        service.Connect(Type.Missing, Type.Missing, Type.Missing, Type.Missing);
+        var type = Type.GetTypeFromProgID("Schedule.Service")
+            ?? throw new InvalidOperationException("Task Scheduler is not available");
+        dynamic service = Activator.CreateInstance(type)!;
+        service.Connect();
         return service;
     }
 
@@ -255,90 +262,6 @@ public static class ScheduledTasks
            </Actions>
          </Task>
          """;
-
-    [ComImport]
-    [Guid("2FABA4C7-4DA9-4013-9697-20CC3FD40F85")]
-    [InterfaceType(ComInterfaceType.InterfaceIsDual)]
-    private interface ITaskService
-    {
-        [DispId(1)] ITaskFolder GetFolder([MarshalAs(UnmanagedType.BStr)] string path);
-        [DispId(2)] object GetRunningTasks(int flags);
-        [DispId(3)] ITaskDefinition NewTask(uint flags);
-        [DispId(4)] void Connect(
-            [MarshalAs(UnmanagedType.Struct)] object? server,
-            [MarshalAs(UnmanagedType.Struct)] object? user,
-            [MarshalAs(UnmanagedType.Struct)] object? domain,
-            [MarshalAs(UnmanagedType.Struct)] object? password);
-        [DispId(5)] bool Connected { [return: MarshalAs(UnmanagedType.VariantBool)] get; }
-        [DispId(6)] string TargetServer { [return: MarshalAs(UnmanagedType.BStr)] get; }
-        [DispId(7)] string ConnectedUser { [return: MarshalAs(UnmanagedType.BStr)] get; }
-        [DispId(8)] string ConnectedDomain { [return: MarshalAs(UnmanagedType.BStr)] get; }
-        [DispId(9)] int HighestVersion { get; }
-    }
-
-    [ComImport]
-    [Guid("8cfac062-a080-4c15-9a88-aa7c2af80dfc")]
-    [InterfaceType(ComInterfaceType.InterfaceIsDual)]
-    private interface ITaskFolder
-    {
-        [DispId(1)] string Name { [return: MarshalAs(UnmanagedType.BStr)] get; }
-        [DispId(2)] string Path { [return: MarshalAs(UnmanagedType.BStr)] get; }
-        [DispId(3)] ITaskFolder GetFolder([MarshalAs(UnmanagedType.BStr)] string path);
-        [DispId(4)] object GetFolders(int flags);
-        [DispId(5)] object GetTask([MarshalAs(UnmanagedType.BStr)] string path);
-        [DispId(6)] object GetTasks(int flags);
-        [DispId(7)] object RegisterTaskDefinition(
-            [MarshalAs(UnmanagedType.BStr)] string path,
-            [MarshalAs(UnmanagedType.Interface)] ITaskDefinition definition,
-            int flags,
-            [MarshalAs(UnmanagedType.Struct)] object? userId,
-            [MarshalAs(UnmanagedType.Struct)] object? password,
-            int logonType,
-            [MarshalAs(UnmanagedType.Struct)] object? sddl);
-        [DispId(8)] void DeleteTask([MarshalAs(UnmanagedType.BStr)] string name, int flags);
-    }
-
-    [ComImport]
-    [Guid("f5bc8fc5-536d-4f77-b852-fbc1356fdeb6")]
-    [InterfaceType(ComInterfaceType.InterfaceIsDual)]
-    private interface ITaskDefinition
-    {
-        [DispId(1)] object RegistrationInfo
-        {
-            [return: MarshalAs(UnmanagedType.Interface)] get;
-            [param: MarshalAs(UnmanagedType.Interface)] set;
-        }
-        [DispId(2)] object Triggers
-        {
-            [return: MarshalAs(UnmanagedType.Interface)] get;
-            [param: MarshalAs(UnmanagedType.Interface)] set;
-        }
-        [DispId(3)] object Settings
-        {
-            [return: MarshalAs(UnmanagedType.Interface)] get;
-            [param: MarshalAs(UnmanagedType.Interface)] set;
-        }
-        [DispId(4)] string Data
-        {
-            [return: MarshalAs(UnmanagedType.BStr)] get;
-            [param: MarshalAs(UnmanagedType.BStr)] set;
-        }
-        [DispId(5)] object Principal
-        {
-            [return: MarshalAs(UnmanagedType.Interface)] get;
-            [param: MarshalAs(UnmanagedType.Interface)] set;
-        }
-        [DispId(6)] object Actions
-        {
-            [return: MarshalAs(UnmanagedType.Interface)] get;
-            [param: MarshalAs(UnmanagedType.Interface)] set;
-        }
-        [DispId(7)] string XmlText
-        {
-            [return: MarshalAs(UnmanagedType.BStr)] get;
-            [param: MarshalAs(UnmanagedType.BStr)] set;
-        }
-    }
 
     private static readonly Log Log = new();
 }
