@@ -53,19 +53,29 @@ jobs:
       - name: Test
         run: dotnet test UPSGuard.sln -c Release --no-build --logger "console;verbosity=normal"
 
-      - name: Check tag matches the app version
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Check version consistency
         shell: pwsh
         env:
           TAG: ${{ github.ref_name }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
         run: |
           $app = [regex]::Match(
             (Get-Content src/UPSGuard.Core/AppPaths.cs -Raw),
             'AppVersion = "([^"]+)"').Groups[1].Value
-          $tag = $env:TAG.TrimStart('v')
-          Write-Host "Tag: $tag / AppVersion: $app"
+          $installer = [regex]::Match(
+            (Get-Content installer.iss -Raw),
+            '#define AppVersion "([^"]+)"').Groups[1].Value
           if (-not $app) { throw 'Could not read AppVersion from AppPaths.cs' }
-          if ($app -ne $tag) { throw "Tag $tag does not match AppVersion $app" }
+          if (-not $installer) { throw 'Could not read AppVersion from installer.iss' }
+          Write-Host "App version: $app / installer: $installer"
+          if ($app -ne $installer) {
+            throw "installer.iss ($installer) does not match AppPaths.cs ($app)"
+          }
+          if ($env:IS_TAG -eq 'true') {
+            $tag = $env:TAG.TrimStart('v')
+            Write-Host "Tag: $tag"
+            if ($app -ne $tag) { throw "Tag $tag does not match AppVersion $app" }
+          }
 
   package:
     name: Package release build
