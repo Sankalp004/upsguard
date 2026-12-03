@@ -280,7 +280,7 @@ public partial class App : System.Windows.Application
         if (File.Exists(AppPaths.ExitFile))
             File.Delete(AppPaths.ExitFile);
 
-        _service = new MonitoringService(config, Logger);
+        _service = new MonitoringService(config, Logger, takeoverFromBoot: wasHeadless);
         _service.TestAlertRequested += (_, request) =>
         {
             _ = Dispatcher.BeginInvoke(() =>

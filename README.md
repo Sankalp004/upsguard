@@ -8,7 +8,7 @@ safely when the power fails. If the sensor stops answering, the PC is probably
 running on a UPS battery: you get a loud on-screen warning and a configurable
 countdown, and you can cancel from the PC or from Telegram.
 
-This is the **fully native C# / .NET 8 implementation** (version **1.4.0**): a
+This is the **fully native C# / .NET 8 implementation** (version **1.4.1**): a
 WPF window, a tray icon and no PowerShell, Python or helper scripts at runtime.
 The previous Python/tkinter build is preserved on the `python` branch (tag
 `v1.2.3`).
@@ -40,8 +40,8 @@ Grab the latest build from the
 
 | File | Use it when |
 | --- | --- |
-| `UPSGuard-Setup-1.4.0.exe` | Normal install: per-user, Start-menu entry, optional autostart and pre-sign-in monitoring, uninstaller. |
-| `UPSGuard-1.4.0-win-x64.zip` | Portable use: extract anywhere and run `UPSGuard.exe`. Nothing is registered until you enable it in the app. |
+| `UPSGuard-Setup-1.4.1.exe` | Normal install: per-user, Start-menu entry, optional autostart and pre-sign-in monitoring, uninstaller. |
+| `UPSGuard-1.4.1-win-x64.zip` | Portable use: extract anywhere and run `UPSGuard.exe`. Nothing is registered until you enable it in the app. |
 
 The published build is **self-contained** - the target PC does not need .NET
 installed. Windows 10/11 x64 only.
@@ -549,7 +549,7 @@ pull request. On `main` it also publishes:
 - `UPSGuard-Setup-<version>.exe` - the Inno Setup installer.
 
 Both are attached to the workflow run in the **Actions** tab. Push a tag such as
-`v1.4.0` and the same workflow creates a GitHub Release with those two files and
+`v1.4.1` and the same workflow creates a GitHub Release with those two files and
 generated notes. The workflow refuses a tag whose version does not match
 `AppPaths.AppVersion`.
 
@@ -563,8 +563,8 @@ To cut a release:
 4. Tag and push:
 
    ```powershell
-   git tag v1.4.0
-   git push origin v1.4.0
+   git tag v1.4.1
+   git push origin v1.4.1
    ```
 
 ## Build from source
@@ -590,7 +590,7 @@ dotnet publish src\UPSGuard.App\UPSGuard.App.csproj -c Release -r win-x64 `
 & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
 ```
 
-`dist\UPSGuard-Setup-1.4.0.exe` is the result. Delete `dist\UPSGuard` before
+`dist\UPSGuard-Setup-1.4.1.exe` is the result. Delete `dist\UPSGuard` before
 publishing if it already contains a payload, so stale files cannot be bundled.
 
 ## Troubleshooting

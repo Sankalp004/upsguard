@@ -56,8 +56,10 @@ public sealed class MonitoringService : IBotHost, IDisposable
     private bool _farewellSent;
     private bool _started;
     private bool _stopped;
+    private bool _takeoverFromBoot;
 
-    public MonitoringService(AppConfig config, Log log, IProbeClient? probe = null)
+    public MonitoringService(AppConfig config, Log log, IProbeClient? probe = null,
+        bool takeoverFromBoot = false)
     {
         _config = config;
         _configStamp = File.Exists(AppPaths.ConfigFile)
@@ -67,6 +69,7 @@ public sealed class MonitoringService : IBotHost, IDisposable
         _monitor = new UPSGuard.Core.Detection.Monitor(config, log, probe);
         _scheduler = new PowerScheduler(config.Shutdown, log) { DryRun = config.DryRun };
         _updateResult = UpdateChecker.ReadCache(AppPaths.UpdateCacheFile) ?? new UpdateResult();
+        _takeoverFromBoot = takeoverFromBoot;
 
         _monitor.SnapshotChanged += (_, snapshot) =>
         {
@@ -168,7 +171,18 @@ public sealed class MonitoringService : IBotHost, IDisposable
         // Capture how the previous run ended before this run overwrites the marker.
         _previousExit = ExitMarkerStore.Read();
         _startedAt = DateTimeOffset.Now;
-        ExitMarkerStore.Write(false, "running", newRun: true);
+        // On a takeover the boot monitor is the same monitor that just exited
+        // cleanly. Monitoring has been continuous since boot, so keep its
+        // "running since" time rather than resetting it to the sign-in moment.
+        if (_takeoverFromBoot && _previousExit?.Started is { } bootStart)
+        {
+            _startedAt = bootStart;
+            ExitMarkerStore.Write(false, "running", newRun: false);
+        }
+        else
+        {
+            ExitMarkerStore.Write(false, "running", newRun: true);
+        }
         _history.Record(HistoryKind.Started, $"UPSGuard {Version} started");
         WriteState();
 
@@ -198,7 +212,9 @@ public sealed class MonitoringService : IBotHost, IDisposable
         if (_dispatcher is { HasChannels: true })
             _ = FlushSpoolAsync();
 
-        if (_config.Notify.AnnounceStartup)
+        // On a takeover the boot monitor already announced at boot; speaking
+        // again at sign-in would say "UPSGuard is running" twice.
+        if (_config.Notify.AnnounceStartup && !_takeoverFromBoot)
             _ = AnnounceStartupAsync();
 
         _reloadTimer = new System.Threading.Timer(_ => CheckConfigReload(), null,

@@ -9,6 +9,16 @@ public static class Changelog
 {
     private static readonly Dictionary<string, string[]> Releases = new(StringComparer.Ordinal)
     {
+        ["1.4.1"] = new[]
+        {
+            "Fixed the doubled \"UPSGuard is running\" notification: when the " +
+            "tray app takes over from the pre-sign-in boot monitor, it no longer " +
+            "announces a second time at sign-in - you now get exactly one boot " +
+            "notification.",
+            "\"Running since\" and the /last uptime now count from boot instead " +
+            "of from sign-in when the boot monitor is running, because monitoring " +
+            "has been continuous since boot.",
+        },
         ["1.4.0"] = new[]
         {
             "New outage journal: every outage, restore, cancellation and power " +
