@@ -111,6 +111,26 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        if (args.Has("--diagnostics"))
+        {
+            Shutdown(Core.Cli.Cli.DiagnosticsAsync(ConfigStore.Load(), args.Value("--diagnostics"))
+                .GetAwaiter().GetResult());
+            return;
+        }
+
+        if (args.Has("--update-check"))
+        {
+            Shutdown(Core.Cli.Cli.UpdateCheckAsync().GetAwaiter().GetResult());
+            return;
+        }
+
+        if (args.Has("--history"))
+        {
+            _ = int.TryParse(args.Value("--history"), out var events);
+            Shutdown(Core.Cli.Cli.History(events > 0 ? events : 15));
+            return;
+        }
+
         if (args.Has("--test-alert"))
         {
             RunTestAlert(args);

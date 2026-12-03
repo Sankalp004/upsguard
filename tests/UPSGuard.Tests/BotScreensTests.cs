@@ -1,5 +1,6 @@
 using UPSGuard.Core;
 using UPSGuard.Core.Telegram;
+using UPSGuard.Core.Updates;
 
 namespace UPSGuard.Tests;
 
@@ -157,8 +158,56 @@ public class BotScreensTests
         var (router, _) = Build();
         var help = router.Handle("menu:help", Owner, AllRights(), true, "Owner");
         Assert.Contains("menu:commands", Data(help));
+        Assert.Contains("menu:history", Data(help));
+        Assert.Contains("menu:updates", Data(help));
 
         var commands = router.Handle("menu:commands", Owner, AllRights(), true, "Owner");
         Assert.Contains("/status", commands.Text);
+        Assert.Contains("/history", commands.Text);
+    }
+
+    [Fact]
+    public void History_screen_shows_totals_and_recent_events()
+    {
+        var (router, _) = Build();
+        var reply = router.Handle("menu:history", Owner, AllRights(), true, "Owner");
+
+        Assert.Contains("Outage history", reply.Text);
+        Assert.Contains("Outages: <b>2</b>", reply.Text);
+        Assert.Contains("Total on battery", reply.Text);
+        Assert.Contains("16A sensor", reply.Text);
+        Assert.Contains("Power lost", reply.Text);
+        Assert.Contains("menu:history", Data(reply));
+    }
+
+    [Fact]
+    public void Updates_screen_offers_the_release_page_without_installing()
+    {
+        var (router, host) = Build();
+        host.Updates = new UpdateResult
+        {
+            State = UpdateState.Available,
+            CurrentVersion = host.Version,
+            CheckedAt = DateTimeOffset.Now,
+            Release = new ReleaseInfo
+            {
+                Tag = "v1.4.0",
+                Name = "UPSGuard 1.4.0",
+                Url = "https://github.com/Sankalp004/upsguard/releases/tag/v1.4.0",
+                Notes = "Update checker and outage history.",
+            },
+        };
+
+        var reply = router.Handle("menu:updates", Owner, AllRights(), true, "Owner");
+
+        Assert.Contains("Installed", reply.Text);
+        Assert.Contains("1.4.0 is available", reply.Text);
+        var link = (reply.Buttons ?? Array.Empty<IReadOnlyList<TgButton>>())
+            .SelectMany(row => row)
+            .Single(button => button.Url is not null);
+        Assert.Equal(UpdateChecker.ReleasesUrl, link.Url);
+
+        router.Handle("menu:updcheck", Owner, AllRights(), true, "Owner");
+        Assert.Contains("update-check", host.Calls);
     }
 }

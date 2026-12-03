@@ -9,6 +9,24 @@ public static class Changelog
 {
     private static readonly Dictionary<string, string[]> Releases = new(StringComparer.Ordinal)
     {
+        ["1.4.0"] = new[]
+        {
+            "New outage journal: every outage, restore, cancellation and power " +
+            "action is appended to runtime\\history.jsonl. /history and --history " +
+            "show the outage count, total and longest time on battery, this run's " +
+            "uptime and the latest events.",
+            "New update check: about once a day UPSGuard compares its version with " +
+            "the latest GitHub release. It never downloads or installs anything - " +
+            "the tray, Settings, /update and --update-check show the result and " +
+            "offer the release page.",
+            "New diagnostics bundle: Settings > General > Support (or " +
+            "--diagnostics) writes a ZIP with a summary, a live sensor probe, the " +
+            "log tail and state files. Bot tokens, passwords, webhook URLs, chat " +
+            "ids and MAC addresses are masked, so it can be attached to a public " +
+            "GitHub issue.",
+            "History and the last update result survive restarts. The config.json " +
+            "schema and every existing setting are unchanged.",
+        },
         ["1.3.0"] = new[]
         {
             "UPSGuard is now a native C# / .NET 8 app: one signed-in tray app " +

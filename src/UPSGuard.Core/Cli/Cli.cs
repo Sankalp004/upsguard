@@ -1,12 +1,15 @@
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using UPSGuard.Core.Config;
+using UPSGuard.Core.Diagnostics;
 using UPSGuard.Core.Editor;
+using UPSGuard.Core.History;
 using UPSGuard.Core.Lifecycle;
 using UPSGuard.Core.Notify;
 using UPSGuard.Core.Power;
 using UPSGuard.Core.Probe;
 using UPSGuard.Core.Telegram;
+using UPSGuard.Core.Updates;
 
 namespace UPSGuard.Core.Cli;
 
@@ -255,6 +258,78 @@ public static class Cli
         foreach (var line in AutoSave.Enable())
             Console.WriteLine($"  {line}");
         Console.WriteLine("\nNote: Word/Excel/Notepad++ auto-recover is a per-app setting; see README.");
+        return 0;
+    }
+
+    /// <summary>Write a shareable diagnostics ZIP (secrets masked).</summary>
+    public static async Task<int> DiagnosticsAsync(AppConfig config, string? target)
+    {
+        PrepareConsole();
+        Console.WriteLine("Collecting diagnostics - checking sensors and masking secrets ...");
+        try
+        {
+            var path = await DiagnosticsBundle.CreateAsync(config, new Log(), target).ConfigureAwait(false);
+            Console.WriteLine($"Saved: {path}");
+            Console.WriteLine("Attach that ZIP to a GitHub issue. Tokens, passwords and chat ids are masked.");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Could not build the diagnostics bundle: {ex.Message}");
+            return 1;
+        }
+    }
+
+    /// <summary>Check GitHub for a newer release without starting the tray app.</summary>
+    public static async Task<int> UpdateCheckAsync()
+    {
+        PrepareConsole();
+        Console.WriteLine($"Installed: UPSGuard {AppPaths.AppVersion}");
+        Console.WriteLine("Checking the GitHub release page ...");
+        var result = await new UpdateChecker().CheckAsync(AppPaths.AppVersion).ConfigureAwait(false);
+        UpdateChecker.WriteCache(AppPaths.UpdateCacheFile, result);
+        Console.WriteLine(result.StatusLine);
+        if (result.Release is { } release)
+        {
+            Console.WriteLine($"Release:    {release.Name} ({release.Tag})");
+            Console.WriteLine($"Page:       {release.Url}");
+            if (release.PublishedAt is { } published)
+                Console.WriteLine($"Published:  {published.LocalDateTime:yyyy-MM-dd HH:mm}");
+        }
+        return result.State == UpdateState.Failed ? 1 : 0;
+    }
+
+    /// <summary>Print the outage journal and the totals shown in Telegram.</summary>
+    public static int History(int events = 15)
+    {
+        PrepareConsole();
+        var history = new OutageHistory();
+        var summary = history.Summary(Math.Clamp(events, 1, 100));
+        if (!summary.HasData && summary.Recent.Count == 0)
+        {
+            Console.WriteLine("No history yet. The journal fills up as outages happen.");
+            Console.WriteLine($"File: {history.FilePath}");
+            return 0;
+        }
+
+        Console.WriteLine("UPSGuard outage history");
+        Console.WriteLine("=======================");
+        Console.WriteLine($"Outages:          {summary.Outages}");
+        Console.WriteLine($"Partial alerts:   {summary.PartialOutages}");
+        Console.WriteLine($"Cancellations:    {summary.Cancels}");
+        Console.WriteLine($"Total on battery: {HistoryEntry.FormatDuration(summary.TotalOutage)}");
+        Console.WriteLine($"Longest outage:   {HistoryEntry.FormatDuration(summary.LongestOutage)}");
+        Console.WriteLine($"Last outage:      {summary.LastOutageText}");
+        Console.WriteLine();
+
+        foreach (var entry in summary.Recent)
+        {
+            var duration = entry.DurationText.Length > 0 ? $"  ({entry.DurationText})" : "";
+            Console.WriteLine($"{entry.At.LocalDateTime:yyyy-MM-dd HH:mm}  {entry.Title}{duration}");
+            if (entry.Detail.Length > 0)
+                Console.WriteLine($"                        {entry.Detail}");
+        }
+        Console.WriteLine($"\nJournal: {history.FilePath}");
         return 0;
     }
 

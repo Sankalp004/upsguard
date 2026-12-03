@@ -13,7 +13,7 @@ namespace UPSGuard.Core;
 public static class AppPaths
 {
     public const string AppName = "UPSGuard";
-    public const string AppVersion = "1.3.0";
+    public const string AppVersion = "1.4.0";
 
     public static string InstallDir { get; } =
         Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
@@ -46,6 +46,8 @@ public static class AppPaths
     public static string QuietFile => Path.Combine(RuntimeDir, "quiet.json");
     public static string OutboxFile => Path.Combine(RuntimeDir, "outbox.jsonl");
     public static string LastExitFile => Path.Combine(RuntimeDir, "last-exit.json");
+    public static string HistoryFile => Path.Combine(RuntimeDir, "history.jsonl");
+    public static string UpdateCacheFile => Path.Combine(RuntimeDir, "update-check.json");
 
     private static string ResolveDataDir()
     {

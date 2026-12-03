@@ -6,12 +6,15 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using UPSGuard.Core;
 using UPSGuard.Core.Boot;
 using UPSGuard.Core.Config;
+using UPSGuard.Core.Diagnostics;
 using UPSGuard.Core.Probe;
 using UPSGuard.Core.Quiet;
 using UPSGuard.Core.Telegram;
+using UPSGuard.Core.Updates;
 using Alert = UPSGuard.Core.Notify.Alert;
 using NotifyDispatcher = UPSGuard.Core.Notify.Dispatcher;
 
@@ -103,6 +106,9 @@ public partial class SettingsWindow : Window
     private CheckBox _autostart = null!;
     private ComboBox _logLevel = null!;
     private CheckBox _boot = null!;
+    private TextBlock _updateStatus = null!;
+    private Button _updateButton = null!;
+    private Button _diagnosticsButton = null!;
 
     private TextBox _logView = null!;
 
@@ -128,8 +134,22 @@ public partial class SettingsWindow : Window
         _logTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         _logTimer.Tick += (_, _) => RefreshLog();
         _logTimer.Start();
-        Closed += (_, _) => _logTimer.Stop();
+        _service.UpdateChecked += OnUpdateChecked;
+        Closed += (_, _) =>
+        {
+            _logTimer.Stop();
+            _service.UpdateChecked -= OnUpdateChecked;
+        };
         Loaded += (_, _) => RefreshLog();
+    }
+
+    private void OnUpdateChecked(object? sender, UpdateResult result)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (IsLoaded)
+                _updateStatus.Text = result.StatusLine;
+        });
     }
 
     private static bool SafeBootTaskExists()
@@ -821,6 +841,39 @@ public partial class SettingsWindow : Window
         _boot = app.Check("Watch before sign-in (boot monitor, needs administrator)",
             _bootInitial);
 
+        var updates = Section(panel, "Updates",
+            "UPSGuard checks the GitHub release page once a day. It never downloads " +
+            "or installs an update by itself - you get a link to the release.");
+        _updateStatus = new TextBlock
+        {
+            Text = _service.Updates.StatusLine,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = new SolidColorBrush(Color.FromRgb(0x4B, 0x55, 0x63)),
+        };
+        updates.Full(_updateStatus);
+        var updateButtons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(0, 6, 0, 0),
+        };
+        _updateButton = Button("Check now", CheckUpdatesNow);
+        updateButtons.Children.Add(_updateButton);
+        updateButtons.Children.Add(Button("Open release page", OpenReleasePage, 8));
+        updates.Full(updateButtons);
+
+        var support = Section(panel, "Support",
+            "A diagnostics bundle contains a summary, a fresh sensor check, the last " +
+            "400 log lines and config.json with every token, password, webhook URL " +
+            "and chat id masked. Attach the ZIP to a GitHub issue.");
+        _diagnosticsButton = Button("Save diagnostics bundle...", SaveDiagnostics);
+        var supportButtons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(0, 6, 0, 0),
+        };
+        supportButtons.Children.Add(_diagnosticsButton);
+        support.Full(supportButtons);
+
         var info = Section(panel, "Where things live");
         info.Full(new TextBlock
         {
@@ -834,6 +887,92 @@ public partial class SettingsWindow : Window
         info.Full(buttons);
 
         AddTab("General", panel);
+    }
+
+    private async void CheckUpdatesNow()
+    {
+        _updateButton.IsEnabled = false;
+        _updateStatus.Text = "Checking the GitHub release page...";
+        try
+        {
+            var result = await _service.CheckForUpdatesAsync();
+            _updateStatus.Text = result.StatusLine;
+            if (result.IsUpdateAvailable)
+            {
+                var open = MessageBox.Show(this,
+                    $"UPSGuard v{result.LatestVersion} is available (you have v{result.CurrentVersion}).\n\n" +
+                    "Open the release page to download the installer? Your settings are kept.",
+                    "UPSGuard update", MessageBoxButton.YesNo, MessageBoxImage.Information);
+                if (open == MessageBoxResult.Yes)
+                    OpenReleasePage();
+            }
+        }
+        catch (Exception ex)
+        {
+            _updateStatus.Text = $"Could not check for updates: {ex.Message}";
+        }
+        finally
+        {
+            _updateButton.IsEnabled = true;
+        }
+    }
+
+    private void OpenReleasePage()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(
+                _service.Updates.Release?.Url is { Length: > 0 } url ? url : UpdateChecker.ReleasesUrl)
+            {
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "Could not open the browser",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private async void SaveDiagnostics()
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "Save UPSGuard diagnostics",
+            FileName = DiagnosticsBundle.DefaultFileName(),
+            InitialDirectory = DiagnosticsBundle.DefaultFolder(),
+            DefaultExt = ".zip",
+            Filter = "Zip archive (*.zip)|*.zip",
+            AddExtension = true,
+            OverwritePrompt = true,
+        };
+        if (dialog.ShowDialog(this) != true)
+            return;
+
+        _diagnosticsButton.IsEnabled = false;
+        try
+        {
+            var path = await DiagnosticsBundle.CreateAsync(_config, _log, dialog.FileName);
+            var open = MessageBox.Show(this,
+                $"Diagnostics saved to:\n{path}\n\n" +
+                "Attach this ZIP to a GitHub issue. Secrets are masked.\n\nOpen the folder now?",
+                "Diagnostics ready", MessageBoxButton.YesNo, MessageBoxImage.Information);
+            if (open == MessageBoxResult.Yes)
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe",
+                    $"/select,\"{path}\"") { UseShellExecute = true });
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.Error("Could not build the diagnostics bundle", ex);
+            MessageBox.Show(this, ex.Message, "Diagnostics failed",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            _diagnosticsButton.IsEnabled = true;
+        }
     }
 
     private void OpenPath(string target)

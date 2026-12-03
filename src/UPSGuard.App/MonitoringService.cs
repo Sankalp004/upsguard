@@ -5,6 +5,7 @@ using UPSGuard.Core.Audio;
 using UPSGuard.Core.Config;
 using UPSGuard.Core.Detection;
 using UPSGuard.Core.Exec;
+using UPSGuard.Core.History;
 using UPSGuard.Core.Lifecycle;
 using UPSGuard.Core.Notify;
 using UPSGuard.Core.Power;
@@ -12,6 +13,7 @@ using UPSGuard.Core.Probe;
 using UPSGuard.Core.Quiet;
 using UPSGuard.Core.Sessions;
 using UPSGuard.Core.Telegram;
+using UPSGuard.Core.Updates;
 
 namespace UPSGuard.App;
 
@@ -28,9 +30,12 @@ public sealed class MonitoringService : IBotHost, IDisposable
     private readonly PowerScheduler _scheduler;
     private readonly AudioSwitcher _audio = new();
     private readonly SessionManager _sessions = new();
+    private readonly OutageHistory _history = new();
+    private readonly UpdateChecker _update = new();
     private readonly CancellationTokenSource _cts = new();
     private readonly object _configGate = new();
     private readonly object _stopGate = new();
+    private readonly object _updateGate = new();
     private TelegramClient? _telegramClient;
     private TelegramBot? _bot;
     private Dispatcher? _dispatcher;
@@ -39,6 +44,9 @@ public sealed class MonitoringService : IBotHost, IDisposable
     private SessionEndWatcher? _sessionWatcher;
     private System.Threading.Timer? _reloadTimer;
     private System.Threading.Timer? _heartbeatTimer;
+    private System.Threading.Timer? _updateTimer;
+    private UpdateResult _updateResult;
+    private bool _updateRunning;
     private DateTime _configStamp;
     private AppConfig _config;
     private ExitMarker? _previousExit;
@@ -58,6 +66,7 @@ public sealed class MonitoringService : IBotHost, IDisposable
         _log = log;
         _monitor = new UPSGuard.Core.Detection.Monitor(config, log, probe);
         _scheduler = new PowerScheduler(config.Shutdown, log) { DryRun = config.DryRun };
+        _updateResult = UpdateChecker.ReadCache(AppPaths.UpdateCacheFile) ?? new UpdateResult();
 
         _monitor.SnapshotChanged += (_, snapshot) =>
         {
@@ -90,6 +99,7 @@ public sealed class MonitoringService : IBotHost, IDisposable
     public event EventHandler<DateTimeOffset?>? ShutdownChanged;
     public event EventHandler<string>? AlertRaised;
     public event EventHandler<TestAlertRequest>? TestAlertRequested;
+    public event EventHandler<UpdateResult>? UpdateChecked;
 
     // -- IBotHost ------------------------------------------------------------ #
 
@@ -104,6 +114,23 @@ public sealed class MonitoringService : IBotHost, IDisposable
     public TelegramConfig Telegram => _config.Notify.Channels.Telegram;
     public string LastExitText => ExitMarkerStore.DescribePrevious(_previousExit);
     public int PendingAlerts => _dispatcher?.PendingSpoolCount() ?? 0;
+    public HistorySummary History => _history.Summary();
+    public UpdateResult Updates
+    {
+        get
+        {
+            lock (_updateGate)
+                return _updateResult;
+        }
+    }
+    public bool UpdateCheckRunning
+    {
+        get
+        {
+            lock (_updateGate)
+                return _updateRunning;
+        }
+    }
     public bool TimerEnabled => !File.Exists(AppPaths.TimerOffFile);
     public bool OverlayEnabled => _config.Notify.DesktopOverlay;
     public bool DryRun => _config.DryRun;
@@ -142,6 +169,7 @@ public sealed class MonitoringService : IBotHost, IDisposable
         _previousExit = ExitMarkerStore.Read();
         _startedAt = DateTimeOffset.Now;
         ExitMarkerStore.Write(false, "running", newRun: true);
+        _history.Record(HistoryKind.Started, $"UPSGuard {Version} started");
         WriteState();
 
         _monitorTask = Task.Run(() => _monitor.RunAsync(_cts.Token));
@@ -177,6 +205,8 @@ public sealed class MonitoringService : IBotHost, IDisposable
             TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
         _heartbeatTimer = new System.Threading.Timer(_ => ExitMarkerStore.TouchRunning(), null,
             TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(5));
+        _updateTimer = new System.Threading.Timer(_ => MaybeCheckForUpdates(), null,
+            TimeSpan.FromSeconds(30), TimeSpan.FromHours(6));
     }
 
     private void BuildDispatcher()
@@ -220,6 +250,7 @@ public sealed class MonitoringService : IBotHost, IDisposable
         }
 
         File.WriteAllText(AppPaths.ExitFile, DateTime.Now.ToString("O"));
+        _history.Record(HistoryKind.Stopped, _exitReason ?? "app exit");
         ExitMarkerStore.Write(true, _exitReason ?? "app exit");
         _cts.Cancel();
         _scheduler.Cancel("app exiting");
@@ -277,12 +308,82 @@ public sealed class MonitoringService : IBotHost, IDisposable
         }
     }
 
+    // -- update check -------------------------------------------------------- #
+
+    private void MaybeCheckForUpdates()
+    {
+        lock (_updateGate)
+        {
+            if (_updateRunning)
+                return;
+            if ((_updateResult.State is UpdateState.UpToDate or UpdateState.Available) &&
+                _updateResult.CurrentVersion == Version &&
+                DateTimeOffset.Now - _updateResult.CheckedAt < TimeSpan.FromHours(24))
+                return;
+        }
+        _ = CheckForUpdatesAsync();
+    }
+
+    /// <summary>
+    /// Ask GitHub for the latest release. The app never downloads or installs
+    /// anything by itself - the caller only offers the release page.
+    /// </summary>
+    public async Task<UpdateResult> CheckForUpdatesAsync()
+    {
+        lock (_updateGate)
+        {
+            if (_updateRunning)
+                return _updateResult;
+            _updateRunning = true;
+            _updateResult = _updateResult with { State = UpdateState.Checking };
+        }
+        RaiseUpdateChecked();
+
+        try
+        {
+            var result = await _update.CheckAsync(Version, _cts.Token).ConfigureAwait(false);
+            UpdateChecker.WriteCache(AppPaths.UpdateCacheFile, result);
+            lock (_updateGate)
+                _updateResult = result;
+            _log.Info($"Update check: {result.StatusLine}");
+            return result;
+        }
+        catch (OperationCanceledException)
+        {
+            return Updates;
+        }
+        finally
+        {
+            lock (_updateGate)
+                _updateRunning = false;
+            RaiseUpdateChecked();
+        }
+    }
+
+    public void RequestUpdateCheck() => _ = CheckForUpdatesAsync();
+
+    private void RaiseUpdateChecked()
+    {
+        var result = Updates;
+        try
+        {
+            UpdateChecked?.Invoke(this, result);
+        }
+        catch (Exception ex)
+        {
+            _log.Warn($"Update listener failed: {ex.Message}");
+        }
+    }
+
     // -- policy changes ------------------------------------------------------ #
 
     public void RequestCancel(string reason)
     {
+        var hadCountdown = _scheduler.ShutdownAt is not null;
         _scheduler.Cancel(reason);
         AlertWindow.HideOverlay();
+        if (hadCountdown)
+            _history.Record(HistoryKind.Cancelled, reason);
         WriteState();
     }
 
@@ -795,6 +896,7 @@ public sealed class MonitoringService : IBotHost, IDisposable
         {
             _scheduler.Cancel("cancelled remotely");
             AlertWindow.HideOverlay();
+            _history.Record(HistoryKind.Cancelled, "cancelled remotely");
             return "Outage countdown cancelled - the PC stays on.";
         }
 
@@ -804,6 +906,8 @@ public sealed class MonitoringService : IBotHost, IDisposable
             _snoozeUntil = DateTimeOffset.Now + snooze;
             AlertWindow.HideOverlay();
             _log.Warn($"Remote cancel: outage alarms snoozed for {snooze.TotalSeconds:0}s");
+            _history.Record(HistoryKind.Cancelled,
+                $"outage alarms snoozed for {CommandRouter.DurationText(snooze.TotalSeconds)}");
             return "No countdown is running. New outage alarms are snoozed for " +
                    $"{CommandRouter.DurationText(snooze.TotalSeconds)} - the PC stays on.";
         }
@@ -839,6 +943,8 @@ public sealed class MonitoringService : IBotHost, IDisposable
         _log.Warn(message.Replace("\n", " "));
 
         Announce("POWER LOST", message, "critical", "outage", allowCancel: true, critical: true);
+        _history.Record(HistoryKind.Outage,
+            $"{names} unreachable ({e.Reason})");
         if (TimerEnabled)
             _scheduler.Schedule(delay);
         else
@@ -873,6 +979,7 @@ public sealed class MonitoringService : IBotHost, IDisposable
         _log.Info(message);
         if (_config.Shutdown.CancelOnRestore && _scheduler.ShutdownAt is not null)
             _scheduler.Cancel("power restored");
+        _history.Record(HistoryKind.Restored, message, e.OutageDuration.TotalSeconds);
         AlertWindow.HideOverlay();
         Announce("POWER RESTORED", message, "info", "restore", critical: false);
     }
@@ -882,6 +989,7 @@ public sealed class MonitoringService : IBotHost, IDisposable
         var message = $"PARTIAL OUTAGE\n{string.Join(", ", names)} unreachable, " +
                       "but other devices are still up. Not shutting down.";
         _log.Warn(message.Replace("\n", " "));
+        _history.Record(HistoryKind.Partial, message.Replace("\n", " "));
         Announce("PARTIAL OUTAGE", message, "warning", "warning", critical: false);
     }
 
@@ -891,6 +999,7 @@ public sealed class MonitoringService : IBotHost, IDisposable
             return; // already announced (a retry of a refused action)
         _exitReason = mode.ToString().ToLowerInvariant();
         ExitMarkerStore.Write(true, _exitReason);
+        _history.Record(HistoryKind.PowerAction, _exitReason);
         _farewellSent = true;
         AlertWindow.HideOverlay();
         if (_config.Notify.AnnounceShutdown)

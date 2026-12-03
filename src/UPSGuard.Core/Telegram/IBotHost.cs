@@ -1,5 +1,7 @@
 using UPSGuard.Core.Config;
 using UPSGuard.Core.Detection;
+using UPSGuard.Core.History;
+using UPSGuard.Core.Updates;
 
 namespace UPSGuard.Core.Telegram;
 
@@ -31,6 +33,9 @@ public interface IBotHost
     TelegramConfig Telegram { get; }
     string LastExitText { get; }
     int PendingAlerts { get; }
+    HistorySummary History { get; }
+    UpdateResult Updates { get; }
+    bool UpdateCheckRunning { get; }
 
     void SaveConfig();
     IReadOnlyList<PlugEntry> PlugEntries();
@@ -58,4 +63,5 @@ public interface IBotHost
     string PowerAction(string action, int seconds);
     string RemoteCancel();
     string ExecCommand(string command);
+    void RequestUpdateCheck();
 }

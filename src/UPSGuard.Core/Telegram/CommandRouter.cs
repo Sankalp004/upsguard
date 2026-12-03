@@ -2,8 +2,10 @@ using System.Text;
 using System.Text.Json;
 using UPSGuard.Core.Config;
 using UPSGuard.Core.Detection;
+using UPSGuard.Core.History;
 using UPSGuard.Core.Notify;
 using UPSGuard.Core.Quiet;
+using UPSGuard.Core.Updates;
 
 namespace UPSGuard.Core.Telegram;
 
@@ -135,6 +137,8 @@ public sealed class CommandRouter
                 "plugs" => Plugs(perms),
                 "sensors" => Sensors(perms),
                 "last" => Last(),
+                "history" => HistoryScreen(),
+                "update" or "updates" => UpdatesScreen(),
                 "menu" => Menu(perms, owner),
                 "help" => HelpScreen(),
                 "whoami" => WhoAmI(senderId, senderName, perms, owner),
@@ -227,7 +231,12 @@ public sealed class CommandRouter
         var rows = new List<IReadOnlyList<TgButton>>
         {
             new[] { new TgButton("Refresh", "menu:status"), new TgButton("Sensors", "menu:sensors") },
-            new[] { new TgButton("Last exit", "menu:last"), new TgButton("Back", "menu:home") },
+            new[]
+            {
+                new TgButton("Last exit", "menu:last"),
+                new TgButton("History", "menu:history"),
+                new TgButton("Back", "menu:home"),
+            },
         };
         return new Reply(string.Join("\n", lines), rows);
     }
@@ -348,6 +357,104 @@ public sealed class CommandRouter
         return $"{Math.Max(0, (int)age.TotalMinutes)}m";
     }
 
+    // -- history and updates ------------------------------------------------- #
+
+    private Reply HistoryScreen()
+    {
+        var history = _host.History;
+        var text = new StringBuilder("<b>Outage history</b>\n");
+        if (!history.HasData)
+        {
+            text.Append(
+                "No outages are on record yet. UPSGuard writes one line here each " +
+                "time mains power is lost, a sensor goes missing, or you cancel an alarm.\n");
+        }
+        else
+        {
+            text.Append($"Outages: <b>{history.Outages}</b>");
+            if (history.PartialOutages > 0)
+                text.Append($"  ·  partial: <b>{history.PartialOutages}</b>");
+            if (history.Cancels > 0)
+                text.Append($"  ·  cancelled: <b>{history.Cancels}</b>");
+            text.Append('\n');
+            text.Append($"Last outage: {Alert.EscapeHtml(history.LastOutageText)}\n");
+            text.Append($"Total on battery: {HistoryEntry.FormatDuration(history.TotalOutage)}\n");
+            text.Append($"Longest outage: {HistoryEntry.FormatDuration(history.LongestOutage)}\n");
+        }
+
+        if (_host.StartedAt is { } started)
+            text.Append($"This run: {Uptime(DateTimeOffset.Now - started)}\n");
+
+        var recent = history.Recent;
+        if (recent.Count > 0)
+        {
+            text.Append("\n<b>Recent events</b>\n");
+            foreach (var entry in recent)
+            {
+                var detail = entry.Detail.Replace('\n', ' ').Trim();
+                if (detail.Length > 90)
+                    detail = detail[..90].TrimEnd() + "...";
+                text.Append($"• <b>{Alert.EscapeHtml(entry.Title)}</b> · {entry.At.LocalDateTime:dd MMM HH:mm}");
+                if (entry.DurationText.Length > 0)
+                    text.Append($" · {entry.DurationText}");
+                text.Append('\n');
+                if (detail.Length > 0)
+                    text.Append($"  <i>{Alert.EscapeHtml(detail)}</i>\n");
+            }
+        }
+        text.Append("\n<i>The journal keeps the last 2000 events on this PC.</i>");
+
+        return new Reply(text.ToString(), new[]
+        {
+            new[] { new TgButton("Refresh", "menu:history"), new TgButton("Last exit", "menu:last") },
+            new[] { new TgButton("Back", "menu:home"), new TgButton("Menu", "menu:home") },
+        });
+    }
+
+    private Reply UpdatesScreen()
+    {
+        var update = _host.Updates;
+        var text = new StringBuilder("<b>UPSGuard updates</b>\n");
+        text.Append($"Installed: <b>v{Alert.EscapeHtml(_host.Version)}</b>\n");
+
+        if (_host.UpdateCheckRunning || update.State == UpdateState.Checking)
+            text.Append("Checking the GitHub release page...\n");
+        else
+            text.Append(Alert.EscapeHtml(update.StatusLine)).Append('\n');
+
+        if (update.CheckedAt != default)
+            text.Append($"Last checked {update.CheckedAt.LocalDateTime:dd MMM HH:mm}.\n");
+
+        if (update.Release is { } release && update.IsUpdateAvailable)
+        {
+            text.Append('\n');
+            if (release.Name.Length > 0 && release.Name != release.Tag)
+                text.Append($"<b>{Alert.EscapeHtml(release.Name)}</b>\n");
+            if (release.PublishedAt is { } published)
+                text.Append($"Published {published.LocalDateTime:dd MMM yyyy}.\n");
+            if (release.Notes.Length > 0)
+                text.Append($"{Alert.EscapeHtml(release.Notes)}\n");
+        }
+
+        text.Append(
+            "\nUPSGuard never installs an update by itself. Download the new installer " +
+            "from the release page and run it over the old version - your config stays.");
+
+        var rows = new List<IReadOnlyList<TgButton>>
+        {
+            new[] { new TgButton("Check now", "menu:updcheck") },
+            new[] { new TgButton("Open release page", "", UpdateChecker.ReleasesUrl) },
+        };
+        rows.AddRange(Nav());
+        return new Reply(text.ToString(), rows);
+    }
+
+    private Reply StartUpdateCheck()
+    {
+        _host.RequestUpdateCheck();
+        return UpdatesScreen();
+    }
+
     // -- menu / screens ------------------------------------------------------ #
 
     private static IReadOnlyList<IReadOnlyList<TgButton>> Nav(string back = "home") => new[]
@@ -417,6 +524,7 @@ public sealed class CommandRouter
         row = new List<TgButton>();
         if (perms.Contains("power"))
             row.Add(new TgButton("Power", "menu:power"));
+        row.Add(new TgButton("History", "menu:history"));
         row.Add(new TgButton("Help", "menu:help"));
         rows.Add(row.ToArray());
 
@@ -441,7 +549,8 @@ public sealed class CommandRouter
         var required = key switch
         {
             "home" or "menu" or "status" or "last" or "sensors" or "plugs" or "check"
-                or "help" or "commands" or "whoami" or "rights" => null,
+                or "help" or "commands" or "whoami" or "rights" or "history"
+                or "updates" or "updcheck" => null,
             "outage" or "timer" or "delay" or "pause" or "resume" => "policy",
             "alarm" or "dnd" or "dnd1h" or "dnd4h" or "dndalways" or "dndoff"
                 or "dndschedule" or "dndmode" or "dndkeep" or "dndhours" or "dndcustom"
@@ -464,6 +573,9 @@ public sealed class CommandRouter
             "home" or "menu" => Home(perms, owner),
             "status" => Status(),
             "last" => Last(),
+            "history" => HistoryScreen(),
+            "updates" => UpdatesScreen(),
+            "updcheck" => StartUpdateCheck(),
             "sensors" or "plugs" => Sensors(perms),
             "check" => CheckNowReply(),
             "outage" => Outage(perms),
@@ -1542,6 +1654,7 @@ public sealed class CommandRouter
         var rows = new List<IReadOnlyList<TgButton>>
         {
             new[] { new TgButton("Command list", "menu:commands"), new TgButton("My Telegram id", "menu:whoami") },
+            new[] { new TgButton("History", "menu:history"), new TgButton("Updates", "menu:updates") },
             new[] { new TgButton("Test alert", "menu:alert") },
         };
         rows.AddRange(Nav());
@@ -1560,6 +1673,8 @@ public sealed class CommandRouter
         "/status - state, sensors and countdown\n" +
         "/plugs - every monitored sensor\n" +
         "/last - how the PC went down last time\n" +
+        "/history - outages, restores and cancellations\n" +
+        "/update - current version and the latest release\n" +
         "/whoami - your Telegram id and rights\n" +
         "/timer on|off - auto-shutdown after an outage\n" +
         "/delay 10m - wait before powering down\n" +
@@ -1584,7 +1699,9 @@ public sealed class CommandRouter
         "/plugs - every monitored plug with its number and name\n" +
         "/alert - show the full-screen warning now, to test the view on this PC\n" +
         "/users - who may use this bot (name, id and role)\n" +
-        "/last - how the PC went down last time, and this run's uptime\n\n" +
+        "/last - how the PC went down last time, and this run's uptime\n" +
+        "/history - outage count, time on battery and recent events\n" +
+        "/update - installed version and the latest GitHub release\n\n" +
         "<b>Change how an outage is handled</b>\n" +
         "/timer on - after an outage, power the PC down (the normal setting)\n" +
         "/timer off - still alert loudly, but never power the PC down\n" +

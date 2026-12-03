@@ -108,6 +108,8 @@ public sealed class TelegramBot : IDisposable
             ("status", "State, sensors and countdown"),
             ("plugs", "Every monitored sensor"),
             ("last", "How the PC went down last time"),
+            ("history", "Outages, restores and cancellations"),
+            ("update", "Installed version and latest release"),
             ("whoami", "Show your Telegram id and rights"),
             ("help", "What this bot can do"),
             ("timer", "Auto-shutdown on or off"),

@@ -44,8 +44,8 @@ public sealed class TgUpdate
     [JsonPropertyName("callback_query")] public TgCallbackQuery? CallbackQuery { get; set; }
 }
 
-/// <summary>A row of inline buttons: (label, callback data).</summary>
-public sealed record TgButton(string Text, string Data);
+/// <summary>A row of inline buttons: (label, callback data) or a URL to open.</summary>
+public sealed record TgButton(string Text, string Data, string? Url = null);
 
 /// <summary>
 /// Minimal Telegram Bot API client: sendMessage for alerts and replies,
@@ -93,11 +93,7 @@ public sealed class TelegramClient : IDisposable
             {
                 ["inline_keyboard"] = buttons
                     .Select(row => row
-                        .Select(button => new Dictionary<string, string>
-                        {
-                            ["text"] = button.Text,
-                            ["callback_data"] = button.Data,
-                        })
+                        .Select(ButtonPayload)
                         .ToArray())
                     .ToArray(),
             };
@@ -131,11 +127,7 @@ public sealed class TelegramClient : IDisposable
             {
                 ["inline_keyboard"] = buttons
                     .Select(row => row
-                        .Select(button => new Dictionary<string, string>
-                        {
-                            ["text"] = button.Text,
-                            ["callback_data"] = button.Data,
-                        })
+                        .Select(ButtonPayload)
                         .ToArray())
                     .ToArray(),
             };
@@ -179,11 +171,7 @@ public sealed class TelegramClient : IDisposable
             {
                 ["inline_keyboard"] = (buttons ?? Array.Empty<IReadOnlyList<TgButton>>())
                     .Select(row => row
-                        .Select(button => new Dictionary<string, string>
-                        {
-                            ["text"] = button.Text,
-                            ["callback_data"] = button.Data,
-                        })
+                        .Select(ButtonPayload)
                         .ToArray())
                     .ToArray(),
             },
@@ -336,6 +324,20 @@ public sealed class TelegramClient : IDisposable
     }
 
     public void Dispose() => _http.Dispose();
+
+    /// <summary>
+    /// Telegram wants either callback_data (a tap the bot receives) or url (a
+    /// link the client opens). URL buttons have no callback.
+    /// </summary>
+    private static Dictionary<string, string> ButtonPayload(TgButton button)
+    {
+        var payload = new Dictionary<string, string> { ["text"] = button.Text };
+        if (!string.IsNullOrWhiteSpace(button.Url))
+            payload["url"] = button.Url!;
+        else
+            payload["callback_data"] = button.Data;
+        return payload;
+    }
 
     private sealed class TgUpdatesResponse
     {

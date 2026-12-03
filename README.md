@@ -8,7 +8,7 @@ safely when the power fails. If the sensor stops answering, the PC is probably
 running on a UPS battery: you get a loud on-screen warning and a configurable
 countdown, and you can cancel from the PC or from Telegram.
 
-This is the **fully native C# / .NET 8 implementation** (version **1.3.0**): a
+This is the **fully native C# / .NET 8 implementation** (version **1.4.0**): a
 WPF window, a tray icon and no PowerShell, Python or helper scripts at runtime.
 The previous Python/tkinter build is preserved on the `python` branch (tag
 `v1.2.3`).
@@ -19,6 +19,7 @@ The previous Python/tkinter build is preserved on the `python` branch (tag
 - [Requirements](#requirements)
 - [Install](#install)
 - [Setup after install](#setup-after-install)
+- [Updates, history and diagnostics](#updates-history-and-diagnostics)
 - [Telegram setup](#telegram-setup)
 - [Using the bot](#using-the-bot)
 - [Command line](#command-line)
@@ -39,8 +40,8 @@ Grab the latest build from the
 
 | File | Use it when |
 | --- | --- |
-| `UPSGuard-Setup-1.3.0.exe` | Normal install: per-user, Start-menu entry, optional autostart and pre-sign-in monitoring, uninstaller. |
-| `UPSGuard-1.3.0-win-x64.zip` | Portable use: extract anywhere and run `UPSGuard.exe`. Nothing is registered until you enable it in the app. |
+| `UPSGuard-Setup-1.4.0.exe` | Normal install: per-user, Start-menu entry, optional autostart and pre-sign-in monitoring, uninstaller. |
+| `UPSGuard-1.4.0-win-x64.zip` | Portable use: extract anywhere and run `UPSGuard.exe`. Nothing is registered until you enable it in the app. |
 
 The published build is **self-contained** - the target PC does not need .NET
 installed. Windows 10/11 x64 only.
@@ -100,6 +101,16 @@ autostart and Exit.
   `schtasks.exe`.
 - **Settings window** - Sensors, Shutdown, Alerts, General and Logs tabs, with
   secret fields, per-user rights and live apply.
+- **Outage history and uptime** - every outage, restore, cancellation and power
+  action is appended to `runtime/history.jsonl`. Totals (count, time on battery,
+  longest outage) and the latest events are shown in Telegram with `/history`
+  and on the command line with `--history`.
+- **Update check** - once a day the app asks the GitHub releases API whether a
+  newer version exists. It never downloads or installs anything: you get the
+  version, a link to the release page and a tray notification.
+- **Diagnostics bundle** - one ZIP with a summary, a fresh sensor probe, the log
+  tail and `config.json` with every token, password, webhook URL, chat id and MAC
+  masked, ready to attach to a GitHub issue.
 - **Clean uninstall** - the uninstaller stops every process, removes both
   SYSTEM tasks, the Run key, shortcuts and the data folder.
 
@@ -125,7 +136,7 @@ nothing is sent anywhere except the alert channels you configure.
 
 ## Install
 
-Run `UPSGuard-Setup-1.3.0.exe`. It is **per-user** and installs to
+Run `UPSGuard-Setup-1.4.0.exe`. It is **per-user** and installs to
 `%LOCALAPPDATA%\Programs\UPSGuard`; no administrator prompt is needed for the
 program itself. It offers:
 
@@ -198,6 +209,64 @@ removed but the SYSTEM tasks can remain; delete them with an elevated
 
 Config changes are reloaded every five seconds. Telegram credential changes
 need a restart because the bot loop owns the connection.
+
+## Updates, history and diagnostics
+
+### Updates
+
+UPSGuard asks the GitHub releases API once a day whether a newer version exists.
+The check is read-only: the app never downloads or installs an update, and it
+respects GitHub's rate limit. A failed check is just a status line - monitoring
+keeps running.
+
+Where to see it:
+
+- The tray menu shows **Update available: vX.Y.Z**; choosing it opens the release
+  page (or checks now when nothing is known yet).
+- **Settings → General → Updates** has the same status, **Check now** and
+  **Open release page**.
+- In Telegram, **Menu → Help → Updates** or `/update` shows the installed
+  version, the last check and a link button. **Check now** refreshes it.
+- `UPSGuard.exe --update-check` prints the result and exits.
+
+The last result is cached in `runtime/update-check.json`, so the status survives
+a restart. To upgrade, download the installer from the release page and run it
+over the old version - `config.json` and history are kept.
+
+### Outage history and uptime
+
+`runtime/history.jsonl` is an append-only journal. Each line records one event:
+app start and stop, an outage, a partial outage (some sensors missing), a
+restore with its duration, a cancellation, or a power action. It is written
+immediately, so an unclean exit does not lose the outage that caused it. The
+file is trimmed to the newest 2000 entries.
+
+```powershell
+UPSGuard.exe --history      # totals and the last 15 events
+UPSGuard.exe --history 50   # a longer tail
+```
+
+The same summary is in Telegram: **Menu → History** or `/history`, with outage
+count, partial alerts, cancellations, total and longest time on battery, this
+run's uptime and the latest events. `/status` and `/last` also show how long the
+current run has been up.
+
+### Diagnostics bundle
+
+**Settings → General → Support → Save diagnostics bundle...** (or
+`UPSGuard.exe --diagnostics [PATH]`) writes one ZIP containing:
+
+- `summary.txt` - version, OS, elevation, task and autostart state, monitoring
+  settings, a live sensor probe and the data-folder listing;
+- `config.redacted.json` - `config.json` with every bot token, password,
+  webhook URL, ntfy topic, chat id, user id and MAC address masked;
+- `logs/upsguard.log` - the last 400 lines, with MAC addresses masked;
+- runtime state (`state.json`, `last-exit.json`, boot-monitor and tray markers).
+
+Secrets are replaced with `***redacted***`; chat ids keep only their last four
+digits, email addresses keep the first letter and MAC addresses keep their last
+byte. The ZIP is written to your Desktop by default and is never uploaded
+anywhere - attach it to a GitHub issue yourself.
 
 ## Telegram setup
 
@@ -289,10 +358,12 @@ Status | Sensors
 Outage | Alarm & DND
 PC sessions | Audio
 Shell | People
-Power | Help
+Power | History | Help
 ```
 
 - **Status** - current state, sensor group, last exit, countdown and version.
+- **History** - outage count, total and longest time on battery, this run's
+  uptime and the latest events, each with its duration.
 - **Outage** - timer on/off, shutdown delay, stop/resume watching.
 - **Sensors** - tap a sensor for its address, MAC and state; rename it or check
   all sensors now.
@@ -306,6 +377,9 @@ Power | Help
 - **People** - owner only: add a numeric id, tap a person, toggle each right.
 - **Power** - shut down, restart, sleep or hibernate. Pick a delay, then confirm
   with **Yes**; nothing happens on one tap.
+- **Help** - the command list plus **History** and **Updates**. **Updates** shows
+  the installed version, the last check and an **Open release page** link; it
+  never installs anything.
 
 Owner and rights:
 
@@ -317,7 +391,7 @@ Owner and rights:
 - `allowed_users` are view-only; `admins` get everything.
 
 Typed commands still work for power users: `/start`, `/menu`, `/status`,
-`/sensors` (or `/plugs`), `/last`, `/whoami`, `/help`, `/timer`, `/delay`,
+`/sensors` (or `/plugs`), `/last`, `/history`, `/update`, `/whoami`, `/help`, `/timer`, `/delay`,
 `/pause`, `/resume`, `/dnd`, `/dnd schedule 22:00-07:00`, `/name`, `/alert`,
 `/sessions`, `/rdp`, `/rdpfix`, `/streamfix`, `/audio`, `/audio 2`,
 `/readonly`, `/run`, `/shutdown`, `/restart`, `/sleep`, `/hibernate`,
@@ -347,6 +421,9 @@ it has console output.
 | `--test-alert [SECONDS]` | Preview the full-screen warning |
 | `--test-notify` | Send a test alert to configured channels |
 | `--telegram-id` | List chat ids that have messaged the bot |
+| `--history [N]` | Print outage totals and the last N events |
+| `--update-check` | Ask GitHub for the latest release and exit |
+| `--diagnostics [PATH]` | Write a shareable, secret-masked diagnostics ZIP |
 | `--enable-autosave` | Turn on auto-save in installed VS Code-family editors |
 | `--simulate-outage` | Run the outage flow with a fake plug (dry run) |
 | `--simulate-outage --really-shut-down` | Same, but allow the power action |
@@ -453,6 +530,8 @@ Everything lives under `%LOCALAPPDATA%\UPSGuard` (or `UPSGUARD_DATA` when set):
 | `runtime\boot-monitor.json` | Boot-monitor PID/ownership |
 | `runtime\tray-app.json` | Tray PID/ownership |
 | `runtime\outbox.jsonl` | Alerts waiting to be retried |
+| `runtime\history.jsonl` | Append-only outage, restore and cancel journal |
+| `runtime\update-check.json` | Cached result of the last GitHub release check |
 | `runtime\quiet.json` | Current DND mute state |
 | `runtime\*.request`, `*.paused`, `timer.off` | Cross-process controls |
 | `runtime\last-version.txt` | Last version that announced its changelog |
@@ -470,7 +549,7 @@ pull request. On `main` it also publishes:
 - `UPSGuard-Setup-<version>.exe` - the Inno Setup installer.
 
 Both are attached to the workflow run in the **Actions** tab. Push a tag such as
-`v1.3.0` and the same workflow creates a GitHub Release with those two files and
+`v1.4.0` and the same workflow creates a GitHub Release with those two files and
 generated notes. The workflow refuses a tag whose version does not match
 `AppPaths.AppVersion`.
 
@@ -484,8 +563,8 @@ To cut a release:
 4. Tag and push:
 
    ```powershell
-   git tag v1.3.0
-   git push origin v1.3.0
+   git tag v1.4.0
+   git push origin v1.4.0
    ```
 
 ## Build from source
@@ -511,7 +590,7 @@ dotnet publish src\UPSGuard.App\UPSGuard.App.csproj -c Release -r win-x64 `
 & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
 ```
 
-`dist\UPSGuard-Setup-1.3.0.exe` is the result. Delete `dist\UPSGuard` before
+`dist\UPSGuard-Setup-1.4.0.exe` is the result. Delete `dist\UPSGuard` before
 publishing if it already contains a payload, so stale files cannot be bundled.
 
 ## Troubleshooting

@@ -1,7 +1,9 @@
 using UPSGuard.Core;
 using UPSGuard.Core.Config;
 using UPSGuard.Core.Detection;
+using UPSGuard.Core.History;
 using UPSGuard.Core.Telegram;
+using UPSGuard.Core.Updates;
 
 namespace UPSGuard.Tests;
 
@@ -27,6 +29,39 @@ internal sealed class FakeBotHost : IBotHost
     public TelegramConfig Telegram { get; } = new() { OwnerId = "42" };
     public string LastExitText => "manual restart";
     public int PendingAlerts => 0;
+    public HistorySummary History { get; set; } = new()
+    {
+        Outages = 2,
+        Restores = 2,
+        Cancels = 1,
+        TotalOutage = TimeSpan.FromMinutes(3.5),
+        LongestOutage = TimeSpan.FromMinutes(2),
+        LastOutageAt = DateTimeOffset.Now.AddDays(-1),
+        LastOutageSeconds = 120,
+        Recent = new[]
+        {
+            new HistoryEntry
+            {
+                At = DateTimeOffset.Now.AddDays(-1),
+                Kind = HistoryKind.Outage,
+                Detail = "16A sensor unreachable (tcp/icmp failed)",
+            },
+            new HistoryEntry
+            {
+                At = DateTimeOffset.Now.AddDays(-1).AddMinutes(2),
+                Kind = HistoryKind.Restored,
+                Detail = "Power restored",
+                DurationSeconds = 120,
+            },
+        },
+    };
+    public UpdateResult Updates { get; set; } = new()
+    {
+        State = UpdateState.UpToDate,
+        CurrentVersion = "1.3.0-test",
+        CheckedAt = DateTimeOffset.Now.AddMinutes(-10),
+    };
+    public bool UpdateCheckRunning { get; private set; }
 
     public List<string> Calls { get; } = new();
     public bool AlertShown { get; private set; }
@@ -163,5 +198,11 @@ internal sealed class FakeBotHost : IBotHost
     {
         Calls.Add($"exec:{command}");
         return command;
+    }
+
+    public void RequestUpdateCheck()
+    {
+        Calls.Add("update-check");
+        UpdateCheckRunning = true;
     }
 }

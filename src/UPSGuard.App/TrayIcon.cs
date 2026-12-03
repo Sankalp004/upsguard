@@ -6,6 +6,7 @@ using UPSGuard.Core;
 using UPSGuard.Core.Boot;
 using UPSGuard.Core.Detection;
 using UPSGuard.Core.Quiet;
+using UPSGuard.Core.Updates;
 
 namespace UPSGuard.App;
 
@@ -28,6 +29,7 @@ public sealed class TrayIcon : IDisposable
     private ToolStripMenuItem _dndScheduleItem = null!;
     private readonly ToolStripMenuItem _cancelItem;
     private readonly ToolStripMenuItem _autostartItem;
+    private readonly ToolStripMenuItem _updateItem;
     private readonly List<(ToolStripMenuItem Item, int Minutes)> _delayItems = new();
 
     public event EventHandler? OpenRequested;
@@ -50,6 +52,7 @@ public sealed class TrayIcon : IDisposable
         _overlayItem = Check("Full-screen alert", ToggleOverlay);
         _cancelItem = Item("Cancel pending shutdown", CancelShutdown);
         _autostartItem = Check("Start with Windows", ToggleAutostart);
+        _updateItem = Item("Check for updates", CheckForUpdates);
         _cancelItem.Enabled = false;
 
         var menu = new ContextMenuStrip();
@@ -63,6 +66,7 @@ public sealed class TrayIcon : IDisposable
         menu.Items.Add(_cancelItem);
         menu.Items.Add(Item("Check sensors now", CheckPlugNow));
         menu.Items.Add(Item("Send test message to phone", SendTestMessage));
+        menu.Items.Add(_updateItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(new ToolStripMenuItem("Open UPSGuard", null,
             (_, _) => OpenRequested?.Invoke(this, EventArgs.Empty)) { Font = new Font("Segoe UI", 9F, FontStyle.Bold) });
@@ -99,6 +103,12 @@ public sealed class TrayIcon : IDisposable
                 _log.Error("Tray balloon failed", ex);
             }
         };
+        service.UpdateChecked += (_, result) => OnUi(() =>
+        {
+            RefreshMenu();
+            if (result.IsUpdateAvailable)
+                Balloon($"v{result.LatestVersion} is available - open the menu to get it.", "UPSGuard update");
+        });
 
         RefreshMenu();
     }
@@ -205,6 +215,13 @@ public sealed class TrayIcon : IDisposable
         }
         foreach (var (item, minutes) in _delayItems)
             item.Checked = Math.Abs(_service.ShutdownDelaySeconds - minutes * 60) < 1;
+
+        var update = _service.Updates;
+        _updateItem.Text = update.IsUpdateAvailable
+            ? $"Update available: v{update.LatestVersion}"
+            : update.State == UpdateState.Failed
+                ? "Check for updates (last check failed)"
+                : "Check for updates";
     }
 
     // -- actions ------------------------------------------------------------- #
@@ -301,6 +318,52 @@ public sealed class TrayIcon : IDisposable
                 : "No remote channel accepted the test message - check the log.",
                 "UPSGuard"));
         });
+    }
+
+    private void CheckForUpdates()
+    {
+        var known = _service.Updates;
+        if (known.IsUpdateAvailable)
+        {
+            OpenRelease(known.Release?.Url);
+            return;
+        }
+
+        Balloon("Checking GitHub for a newer version ...", "UPSGuard");
+        _ = Task.Run(async () =>
+        {
+            var result = await _service.CheckForUpdatesAsync().ConfigureAwait(false);
+            OnUi(() =>
+            {
+                if (!result.IsUpdateAvailable)
+                {
+                    Balloon(result.StatusLine, "UPSGuard update");
+                    return;
+                }
+                var open = MessageBox.Show(
+                    $"UPSGuard v{result.LatestVersion} is available (you have v{result.CurrentVersion}).\n\n" +
+                    "Open the release page to download the installer? Your settings stay.",
+                    "UPSGuard update", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+                if (open == DialogResult.Yes)
+                    OpenRelease(result.Release?.Url);
+            });
+        });
+    }
+
+    private void OpenRelease(string? url) =>
+        OpenUrl(string.IsNullOrWhiteSpace(url) ? UpdateChecker.ReleasesUrl : url);
+
+    private void OpenUrl(string url)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            _log.Error($"Could not open {url}", ex);
+            Balloon($"Could not open the browser: {ex.Message}", "UPSGuard");
+        }
     }
 
     private void ToggleAutostart()
