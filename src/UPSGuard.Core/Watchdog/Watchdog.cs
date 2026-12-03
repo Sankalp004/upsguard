@@ -1,5 +1,5 @@
-using System.Diagnostics;
 using System.Threading;
+using UPSGuard.Core.Boot;
 
 namespace UPSGuard.Core.Watchdog;
 
@@ -13,8 +13,8 @@ public enum WatchdogDecision
 
 /// <summary>
 /// Liveness watchdog run by the scheduled task every few minutes. It restarts
-/// the app only when it is genuinely gone: the exe exists, the user did not ask
-/// to exit, and no other instance owns the single-instance mutex.
+/// the headless monitor only when it is genuinely gone: the exe exists, the
+/// user did not ask to exit, and no tray or boot monitor owns the watcher.
 /// </summary>
 public static class Watchdog
 {
@@ -51,33 +51,22 @@ public static class Watchdog
     public static int Run(string? exePath = null)
     {
         exePath ??= Path.Combine(AppPaths.InstallDir, "UPSGuard.exe");
-        var decision = Decide(
-            File.Exists(AppPaths.ExitFile),
-            InstanceRunning(),
-            File.Exists(exePath));
-        if (decision != WatchdogDecision.Start)
+        if (!File.Exists(exePath))
             return 0;
 
-        try
-        {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = exePath,
-                // The watchdog runs as SYSTEM in session 0, where a tray app can
-                // never be seen. Start the headless monitor instead; the real
-                // tray app takes over as soon as the user signs in.
-                Arguments = "--boot",
-                WorkingDirectory = Path.GetDirectoryName(exePath)!,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            });
-            Note("UPSGuard was not running - restarted it");
-        }
-        catch (Exception ex)
-        {
-            Note($"Could not restart UPSGuard: {ex.Message}");
-        }
-        return 0;
+        // The watchdog runs as SYSTEM in session 0. The single-instance mutex is
+        // session-local, so it cannot see a tray app running in the user's
+        // session. Ask the cross-session coordinator instead: it skips when a
+        // tray or headless monitor already owns the watcher, or when the user
+        // explicitly asked UPSGuard to exit.
+        if (!BootCoordinator.ShouldStartHeadless(out _))
+            return 0;
+
+        var started = BootCoordinator.StartHeadless(exePath, AppPaths.DataDir);
+        Note(started
+            ? "UPSGuard was not running - started the headless monitor"
+            : "Could not start the headless monitor");
+        return started ? 0 : 1;
     }
 
     private static void Note(string text)
