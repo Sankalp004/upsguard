@@ -63,7 +63,10 @@ public static class Watchdog
             Process.Start(new ProcessStartInfo
             {
                 FileName = exePath,
-                Arguments = "--tray",
+                // The watchdog runs as SYSTEM in session 0, where a tray app can
+                // never be seen. Start the headless monitor instead; the real
+                // tray app takes over as soon as the user signs in.
+                Arguments = "--boot",
                 WorkingDirectory = Path.GetDirectoryName(exePath)!,
                 UseShellExecute = false,
                 CreateNoWindow = true,

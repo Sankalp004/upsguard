@@ -61,7 +61,7 @@ public sealed class TelegramClient : IDisposable
     {
         _apiBase = $"https://api.telegram.org/bot{botToken.Trim()}/";
         _http = http ?? HttpFactory.Create(TimeSpan.FromSeconds(60));
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd("UPSGuard/1.2.3");
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd($"UPSGuard/{AppPaths.AppVersion}");
     }
 
     public Task<bool> SendMessageAsync(
@@ -158,6 +158,52 @@ public sealed class TelegramClient : IDisposable
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
         {
             return null;
+        }
+    }
+
+    public async Task<bool> EditMessageAsync(
+        string chatId,
+        long messageId,
+        string text,
+        IReadOnlyList<IReadOnlyList<TgButton>>? buttons,
+        CancellationToken token = default)
+    {
+        var payload = new Dictionary<string, object>
+        {
+            ["chat_id"] = chatId,
+            ["message_id"] = messageId,
+            ["text"] = text,
+            ["parse_mode"] = "HTML",
+            ["disable_web_page_preview"] = true,
+            ["reply_markup"] = new Dictionary<string, object>
+            {
+                ["inline_keyboard"] = (buttons ?? Array.Empty<IReadOnlyList<TgButton>>())
+                    .Select(row => row
+                        .Select(button => new Dictionary<string, string>
+                        {
+                            ["text"] = button.Text,
+                            ["callback_data"] = button.Data,
+                        })
+                        .ToArray())
+                    .ToArray(),
+            },
+        };
+
+        try
+        {
+            using var response = await _http
+                .PostAsJsonAsync(_apiBase + "editMessageText", payload, token)
+                .ConfigureAwait(false);
+            if (response.IsSuccessStatusCode)
+                return true;
+            // Telegram reports "message is not modified" when a Refresh tap
+            // produced identical content. That is still a successful update.
+            var body = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+            return body.Contains("message is not modified", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            return false;
         }
     }
 

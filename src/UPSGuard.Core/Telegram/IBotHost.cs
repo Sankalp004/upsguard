@@ -34,6 +34,7 @@ public interface IBotHost
 
     void SaveConfig();
     IReadOnlyList<PlugEntry> PlugEntries();
+    string CheckNow();
     void RequestCancel(string reason);
     void RequestPause();
     void RequestResume();
@@ -43,6 +44,7 @@ public interface IBotHost
     string RenamePlug(string selector, string name);
     string AudioList();
     string AudioSwitch(string token);
+    IReadOnlyList<string> AudioDeviceLabels();
     string SessionsText();
     string DisconnectRdp();
     string RepairStreams();
@@ -52,7 +54,7 @@ public interface IBotHost
     string SetDndWindow(string start, string end);
     string SetDndMode(string mode);
     string SetDndKeep(bool keep);
-    string ShowTestAlert(int seconds);
+    bool ShowTestAlert(int seconds);
     string PowerAction(string action, int seconds);
     string RemoteCancel();
     string ExecCommand(string command);

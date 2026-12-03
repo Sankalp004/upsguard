@@ -24,6 +24,7 @@ public sealed class CommandRouter
     private readonly IBotHost _host;
     private readonly Log _log;
     private readonly Dictionary<string, PendingAction> _pending = new();
+    private readonly Dictionary<long, PendingInput> _input = new();
 
     public CommandRouter(IBotHost host, Log log)
     {
@@ -33,6 +34,12 @@ public sealed class CommandRouter
 
     private sealed record PendingAction(
         string Action, double Seconds, DateTime Expires, long SenderId);
+
+    /// <summary>Text the bot is waiting for (a sensor name or a Telegram id).</summary>
+    private sealed record PendingInput(string Kind, string Argument, DateTime Expires)
+    {
+        public bool Expired => Expires < DateTime.UtcNow;
+    }
 
     private static readonly Dictionary<string, string> Labels = new()
     {
@@ -67,6 +74,42 @@ public sealed class CommandRouter
                 return Denied("policy");
             return SetDelay(text["delay:".Length..]);
         }
+        if (text.StartsWith("audio:", StringComparison.Ordinal))
+        {
+            if (!perms.Contains("audio"))
+                return Denied("audio");
+            return AudioReply(text["audio:".Length..]);
+        }
+        if (text.StartsWith("name:", StringComparison.Ordinal))
+        {
+            if (!perms.Contains("names"))
+                return Denied("names");
+            return StartRename(senderId, text["name:".Length..]);
+        }
+        if (text.StartsWith("shut:", StringComparison.Ordinal))
+        {
+            if (!perms.Contains("power"))
+                return Denied("power");
+            return Offer("shutdown", Seconds(text["shut:".Length..], 300), senderId);
+        }
+        if (text.StartsWith("boot:", StringComparison.Ordinal))
+        {
+            if (!perms.Contains("power"))
+                return Denied("power");
+            return Offer("restart", Seconds(text["boot:".Length..], 120), senderId);
+        }
+        if (text.StartsWith("userrm:", StringComparison.Ordinal))
+        {
+            if (!owner)
+                return new Reply("Only the owner can manage people and rights.", MenuOnly);
+            return RemovePerson(text["userrm:".Length..]);
+        }
+        if (text.StartsWith("user:", StringComparison.Ordinal))
+        {
+            if (!owner)
+                return new Reply("Only the owner can manage people and rights.", MenuOnly);
+            return PeopleAction(text["user:".Length..], senderId);
+        }
 
         var space = text.IndexOf(' ');
         var name = space < 0 ? text : text[..space];
@@ -87,11 +130,14 @@ public sealed class CommandRouter
         {
             return command switch
             {
+                "start" => Menu(perms, owner),
                 "status" => Status(),
                 "plugs" => Plugs(perms),
+                "sensors" => Sensors(perms),
                 "last" => Last(),
                 "menu" => Menu(perms, owner),
-                "help" => new Reply(HelpText, MenuOnly),
+                "help" => HelpScreen(),
+                "whoami" => WhoAmI(senderId, senderName, perms, owner),
                 "timer" => Timer(arguments),
                 "delay" => arguments.Length == 0 ? DelayPicker() : SetDelay(arguments),
                 "pause" => Pause(),
@@ -100,10 +146,10 @@ public sealed class CommandRouter
                 "name" => Name(arguments, perms),
                 "alert" => TestAlert(arguments),
                 "sessions" => new Reply(_host.SessionsText(), RdpButtons(perms)),
-                "rdp" => Rdp(arguments),
+                "rdp" => Rdp(arguments, senderId, perms),
                 "rdpfix" => Offer("rdp-fix", 0, senderId),
                 "streamfix" => Offer("streamfix", 0, senderId),
-                "audio" => new Reply(arguments.Length == 0 ? _host.AudioList() : _host.AudioSwitch(arguments), MenuOnly),
+                "audio" => AudioReply(arguments),
                 "readonly" => ReadOnly(arguments),
                 "run" => new Reply(RunText(), MenuOnly),
                 "shutdown" => Offer("shutdown", ParseDuration(arguments, 5), senderId),
@@ -130,6 +176,18 @@ public sealed class CommandRouter
         return new Reply($"You do not have that right.\nIt needs {right} - {what}.", MenuOnly);
     }
 
+    private Reply WhoAmI(long senderId, string senderName, HashSet<string> perms, bool owner)
+    {
+        return new Reply(
+            "<b>Your Telegram account</b>\n" +
+            $"Name: {Alert.EscapeHtml(senderName.Length > 0 ? senderName : "-")}\n" +
+            $"User id: <code>{senderId}</code>\n" +
+            $"Access: {(owner ? "owner - every right" : Permissions.Summary(perms))}\n\n" +
+            "Give this id to the owner if they need to add you " +
+            "(Settings > Alerts > Telegram, or the People page).",
+            MenuOnly);
+    }
+
     // -- status -------------------------------------------------------------- #
 
     private Reply Status()
@@ -146,14 +204,14 @@ public sealed class CommandRouter
 
         if (snapshot.LastGroup is { } group)
         {
-            lines.Add($"Plugs: {(group.Reachable ? "UP" : "<b>ALL DOWN</b>")}");
+            lines.Add($"Sensors: {(group.Reachable ? "UP" : "<b>ALL DOWN</b>")}");
             foreach (var result in group.Results)
                 lines.Add("  " + Alert.EscapeHtml(
                     $"{group.NameFor(result)} ({result.Host}) - {(result.Reachable ? "up" : "DOWN")}"));
         }
         else
         {
-            lines.Add("Plugs: not probed yet");
+            lines.Add("Sensors: not probed yet");
         }
 
         lines.Add($"Grace period: {_host.ShutdownDelaySeconds / 60:0} min");
@@ -165,30 +223,98 @@ public sealed class CommandRouter
             lines.Add("  " + QuietHours.ScheduleText(_host.Dnd));
         if (_host.DryRun)
             lines.Add("<i>DRY RUN - power actions are simulated</i>");
-        return new Reply(string.Join("\n", lines), MenuOnly);
+
+        var rows = new List<IReadOnlyList<TgButton>>
+        {
+            new[] { new TgButton("Refresh", "menu:status"), new TgButton("Sensors", "menu:sensors") },
+            new[] { new TgButton("Last exit", "menu:last"), new TgButton("Back", "menu:home") },
+        };
+        return new Reply(string.Join("\n", lines), rows);
     }
 
-    private Reply Plugs(HashSet<string> perms)
+    private Reply Plugs(HashSet<string> perms) => Sensors(perms);
+
+    private Reply Sensors(HashSet<string> perms)
     {
         var entries = _host.PlugEntries();
         if (entries.Count == 0)
             return new Reply(
-                "No plugs are configured yet.\nOpen Settings > Plugs on the PC, or run --discover.",
-                MenuOnly);
+                "No sensors are configured yet.\nOpen Settings > Sensors on the PC, or run --discover.",
+                Nav());
 
         var group = _host.Snapshot.LastGroup;
-        var lines = new List<string> { "<b>Monitored plugs</b>" };
+        var lines = new List<string> { "<b>Monitored sensors</b>" };
+        var rows = new List<IReadOnlyList<TgButton>>();
         foreach (var entry in entries)
         {
             var result = group?.Results.FirstOrDefault(r =>
                 string.Equals(r.Host, entry.Host, StringComparison.OrdinalIgnoreCase));
-            var state = result is null ? "not checked" : result.Reachable ? "up" : "<b>DOWN</b>";
+            var state = result is null ? "not checked" : result.Reachable ? "up" : "DOWN";
             lines.Add($"{entry.Number}. <b>{Alert.EscapeHtml(entry.DisplayName)}</b> - {state}");
             lines.Add($"    <code>{Alert.EscapeHtml(entry.Host)}</code>");
+            rows.Add(new[]
+            {
+                new TgButton($"{entry.Number}. {ShortLabel(entry)} ({state})", $"menu:sensor:{entry.Number}"),
+            });
         }
+        lines.Add("\nTap a sensor for its address, MAC and actions.");
+
+        var actions = new List<TgButton>();
         if (perms.Contains("names"))
-            lines.Add("\nRename with <code>/name 1 Desk plug</code>, or <code>/name 1 clear</code>.");
-        return new Reply(string.Join("\n", lines), MenuOnly);
+            actions.Add(new TgButton("Name a sensor", "menu:rename"));
+        actions.Add(new TgButton("Check all now", "menu:check"));
+        rows.Add(actions.ToArray());
+        rows.Add(new[] { new TgButton("Back", "menu:home"), new TgButton("Menu", "menu:home") });
+        return new Reply(string.Join("\n", lines), rows);
+    }
+
+    private Reply SensorDetail(string raw, HashSet<string> perms)
+    {
+        var selector = (raw ?? "").Trim();
+        var entries = _host.PlugEntries();
+        var entry = entries.FirstOrDefault(row =>
+            row.Number.ToString() == selector ||
+            row.Host.Equals(selector, StringComparison.OrdinalIgnoreCase) ||
+            row.Mac.Equals(selector, StringComparison.OrdinalIgnoreCase));
+        if (entry is null)
+            return new Reply("That sensor no longer exists.", Nav("sensors"));
+
+        var result = _host.Snapshot.LastGroup?.Results.FirstOrDefault(row =>
+            string.Equals(row.Host, entry.Host, StringComparison.OrdinalIgnoreCase));
+        var state = result is null ? "not checked yet" : result.Reachable ? "UP" : "DOWN";
+        var lines = new List<string>
+        {
+            $"<b>Sensor {entry.Number} - {Alert.EscapeHtml(entry.DisplayName)}</b>",
+            $"Address: <code>{Alert.EscapeHtml(entry.Host)}</code>",
+        };
+        if (entry.Mac.Length > 0)
+            lines.Add($"MAC: <code>{Alert.EscapeHtml(entry.Mac)}</code> (followed across IP changes)");
+        else
+            lines.Add("MAC: <i>not learned yet</i> - open Settings > Sensors on the PC");
+        lines.Add($"State: <b>{state}</b>");
+        if (result is { OpenPorts.Count: > 0 })
+            lines.Add($"Open ports: {string.Join(", ", result.OpenPorts)}");
+        if (result is { ElapsedMs: > 0 })
+            lines.Add($"Latency: {result.ElapsedMs} ms");
+
+        var rows = new List<IReadOnlyList<TgButton>>();
+        if (perms.Contains("names"))
+        {
+            rows.Add(new[]
+            {
+                new TgButton("Name this sensor", $"name:{entry.Number}"),
+                new TgButton("Clear name", $"name:{entry.Number}:clear"),
+            });
+        }
+        rows.Add(new[] { new TgButton("Check all now", "menu:check") });
+        rows.Add(new[] { new TgButton("Back to sensors", "menu:sensors"), new TgButton("Menu", "menu:home") });
+        return new Reply(string.Join("\n", lines), rows);
+    }
+
+    private Reply CheckNowReply()
+    {
+        var result = _host.CheckNow();
+        return new Reply($"<b>Sensor check</b>\n{Alert.EscapeHtml(result)}", Nav("sensors"));
     }
 
     private Reply Last()
@@ -210,8 +336,7 @@ public sealed class CommandRouter
             text.Append($"\n<i>{_host.PendingAlerts} {plural} still queued for delivery.</i>\n");
         }
         text.Append($"\n<i>UPSGuard {_host.Version}</i>");
-        return new Reply(text.ToString(),
-            new[] { new[] { new TgButton("Status", "menu:status"), new TgButton("Menu", "menu:menu") } });
+        return new Reply(text.ToString(), Nav());
     }
 
     private static string Uptime(TimeSpan age)
@@ -223,9 +348,16 @@ public sealed class CommandRouter
         return $"{Math.Max(0, (int)age.TotalMinutes)}m";
     }
 
-    // -- menu ---------------------------------------------------------------- #
+    // -- menu / screens ------------------------------------------------------ #
 
-    private Reply Menu(HashSet<string> perms, bool owner)
+    private static IReadOnlyList<IReadOnlyList<TgButton>> Nav(string back = "home") => new[]
+    {
+        new[] { new TgButton("Back", $"menu:{back}"), new TgButton("Menu", "menu:home") },
+    };
+
+    private Reply Menu(HashSet<string> perms, bool owner) => Home(perms, owner);
+
+    private Reply Home(HashSet<string> perms, bool owner)
     {
         var snapshot = _host.Snapshot;
         var watch = _host.MonitoringPaused
@@ -234,138 +366,186 @@ public sealed class CommandRouter
                 ? $"POWER OUTAGE - shutting down in {Math.Max(0, (int)(at - DateTimeOffset.Now).TotalMinutes)}:" +
                   $"{Math.Max(0, (at - DateTimeOffset.Now).Seconds):00}"
                 : "armed and watching";
-        var plugs = snapshot.LastGroup is null
+        var sensors = snapshot.LastGroup is null
             ? "not checked yet"
             : snapshot.LastGroup.Reachable ? "all up" : "ALL DOWN";
         var timer = _host.TimerEnabled
             ? $"ON - waits {DurationText(_host.ShutdownDelaySeconds)}"
             : "OFF - alerts only, never powers off";
+        var alarm = QuietHours.ActiveMode(_host.Dnd) is null ? "off" : "on";
         var footer = perms.Count > 1
-            ? "Tap an option. Power actions ask for confirmation first."
+            ? "Tap a category. Power actions ask for confirmation first."
             : "You have view-only access. Ask the owner for more rights.";
 
         var text =
-            $"<b>{Alert.EscapeHtml(_host.HostName)}</b>\n" +
+            $"<b>UPSGuard · {Alert.EscapeHtml(_host.HostName)}</b>\n" +
             $"Watching: {watch}\n" +
-            $"Plugs: {plugs}\n" +
+            $"Sensors: {sensors}\n" +
             $"Auto-shutdown: {timer}\n" +
-            $"Exec read-only: {(_host.ReadOnlyExec ? "<b>ON</b>" : "off")}\n\n" +
+            $"Alarm DND: {alarm}\n\n" +
             footer;
-        return new Reply(text, MenuButtons(perms, owner));
-    }
 
-    private IReadOnlyList<IReadOnlyList<TgButton>> MenuButtons(HashSet<string> perms, bool owner)
-    {
         var rows = new List<IReadOnlyList<TgButton>>
         {
-            new[] { new TgButton("Status", "menu:status"), new TgButton("Last exit", "menu:last") },
-            new[] { new TgButton("Plugs", "menu:plugs"), new TgButton("Help", "menu:help") },
+            new[] { new TgButton("Status", "menu:status"), new TgButton("Sensors", "menu:sensors") },
         };
-        if (perms.Contains("alert"))
-            rows.Add(new[] { new TgButton("Test alert", "menu:alert") });
+
+        var row = new List<TgButton>();
         if (perms.Contains("policy"))
-        {
-            rows.Add(new[]
-            {
-                new TgButton($"Timer: {(_host.TimerEnabled ? "ON" : "OFF")}", "menu:timer"),
-                new TgButton($"Delay: {Math.Max(1, (int)_host.ShutdownDelaySeconds / 60)} min", "menu:delay"),
-            });
-        }
+            row.Add(new TgButton("Outage", "menu:outage"));
         if (perms.Contains("alarm"))
-            rows.Add(new[] { new TgButton($"Alarm DND: {(QuietHours.ActiveMode(_host.Dnd) is null ? "off" : "on")}", "menu:dnd") });
-        if (owner)
-            rows.Add(new[] { new TgButton("People", "menu:users") });
+            row.Add(new TgButton("Alarm & DND", "menu:alarm"));
+        if (row.Count > 0)
+            rows.Add(row.ToArray());
+
+        row = new List<TgButton>();
         if (perms.Contains("sessions") || perms.Contains("remote"))
-        {
-            var row = new List<TgButton>();
-            if (perms.Contains("sessions"))
-                row.Add(new TgButton("PC sessions", "menu:sessions"));
-            row.Add(new TgButton("Disconnect RDP", "menu:rdpdisc"));
-            if (perms.Contains("remote"))
-                row.Add(new TgButton("Fix streams", "menu:rdpfix"));
-            rows.Add(row);
-        }
+            row.Add(new TgButton("PC sessions", "menu:sessions"));
         if (perms.Contains("audio"))
-            rows.Add(new[] { new TgButton("Audio output", "menu:audio") });
+            row.Add(new TgButton("Audio", "menu:audio"));
+        if (row.Count > 0)
+            rows.Add(row.ToArray());
+
+        row = new List<TgButton>();
         if (perms.Contains("exec"))
-        {
-            rows.Add(new[]
-            {
-                new TgButton($"Exec RO: {(_host.ReadOnlyExec ? "ON" : "OFF")}", "menu:readonly"),
-                new TgButton("Exec", "exec:open"),
-            });
-        }
-        if (perms.Contains("policy"))
-        {
-            rows.Add(new[]
-            {
-                new TgButton("Stop watching", "menu:pause"),
-                new TgButton("Resume watching", "menu:resume"),
-            });
-        }
+            row.Add(new TgButton("Shell", "menu:shell"));
+        if (owner)
+            row.Add(new TgButton("People", "menu:people"));
+        if (row.Count > 0)
+            rows.Add(row.ToArray());
+
+        row = new List<TgButton>();
         if (perms.Contains("power"))
-        {
-            rows.Add(new[] { new TgButton("Shut down", "menu:shutdown"), new TgButton("Restart", "menu:restart") });
-            rows.Add(new[] { new TgButton("Sleep", "menu:sleep"), new TgButton("Hibernate", "menu:hibernate") });
-            rows.Add(new[] { new TgButton("Cancel countdown", "menu:cancel") });
-        }
-        return rows;
+            row.Add(new TgButton("Power", "menu:power"));
+        row.Add(new TgButton("Help", "menu:help"));
+        rows.Add(row.ToArray());
+
+        return new Reply(text, rows);
     }
 
     private Reply MenuAction(string action, long senderId, HashSet<string> perms, bool owner)
     {
         var key = action.ToLowerInvariant();
-        if (key == "users" && !owner)
-            return new Reply("Only the owner can manage people and rights.", MenuOnly);
+
+        if (key is "users" or "people")
+        {
+            if (!owner)
+                return new Reply("Only the owner can manage people and rights.", Nav());
+            return PeoplePage();
+        }
+        if (key.StartsWith("sensor:", StringComparison.Ordinal))
+            return perms.Contains("view")
+                ? SensorDetail(key["sensor:".Length..], perms)
+                : Denied("view");
 
         var required = key switch
         {
-            "users" => null,
-            "readonly" or "readonlyon" or "readonlyoff" or "exec" => "exec",
-            "timer" or "delay" or "pause" or "resume" => "policy",
-            "dnd" or "dnd1h" or "dnd4h" or "dndalways" or "dndoff" or "dndschedule" => "alarm",
+            "home" or "menu" or "status" or "last" or "sensors" or "plugs" or "check"
+                or "help" or "commands" or "whoami" or "rights" => null,
+            "outage" or "timer" or "delay" or "pause" or "resume" => "policy",
+            "alarm" or "dnd" or "dnd1h" or "dnd4h" or "dndalways" or "dndoff"
+                or "dndschedule" or "dndmode" or "dndkeep" or "dndhours" or "dndcustom"
+                or "dndw1" or "dndw2" or "dndw3" => "alarm",
             "alert" => "alert",
+            "sessions" => "sessions",
             "rdpdisc" or "rdpfix" => "remote",
             "audio" or "audiolocal" or "audiosteam" => "audio",
-            "sessions" => "sessions",
-            _ => "view",
+            "shell" or "exec" or "readonly" or "readonlyon" or "readonlyoff" => "exec",
+            "power" or "powershutdown" or "powerrestart" or "shutdown" or "restart"
+                or "sleep" or "hibernate" or "cancel" => "power",
+            "rename" => "names",
+            _ => null,
         };
         if (required is not null && !perms.Contains(required))
             return Denied(required);
 
         return key switch
         {
-            "readonly" => ReadOnly(""),
-            "readonlyon" => ReadOnly("on"),
-            "readonlyoff" => ReadOnly("off"),
-            "exec" => new Reply(ExecHelpText, MenuOnly),
+            "home" or "menu" => Home(perms, owner),
+            "status" => Status(),
+            "last" => Last(),
+            "sensors" or "plugs" => Sensors(perms),
+            "check" => CheckNowReply(),
+            "outage" => Outage(perms),
             "timer" => ToggleTimer(),
             "delay" => DelayPicker(),
-            "dnd" => Dnd(""),
+            "pause" => Pause(),
+            "resume" => Resume(),
+            "alarm" or "dnd" => Dnd(""),
             "dnd1h" => Dnd("1h"),
             "dnd4h" => Dnd("4h"),
             "dndalways" => Dnd("always"),
             "dndoff" => Dnd("off"),
             "dndschedule" => Dnd("schedule toggle"),
+            "dndmode" => Dnd(_host.Dnd.Mode == QuietHours.ModeSilent
+                ? "mode all" : "mode silent"),
+            "dndkeep" => Dnd(_host.Dnd.KeepCritical ? "keep off" : "keep on"),
+            "dndhours" => QuietHoursScreen(),
+            "dndcustom" => StartDndWindow(senderId),
+            "dndw1" => ApplyDndWindow("22:00-07:00"),
+            "dndw2" => ApplyDndWindow("23:00-08:00"),
+            "dndw3" => ApplyDndWindow("00:00-07:00"),
+            "sessions" => SessionsScreen(perms),
             "rdpdisc" => Offer("disconnect-rdp", 0, senderId),
             "rdpfix" => Offer("rdp-fix", 0, senderId),
-            "audio" => new Reply(_host.AudioList(), MenuOnly),
-            "audiolocal" => new Reply(_host.AudioSwitch("local"), MenuOnly),
-            "audiosteam" => new Reply(_host.AudioSwitch("stream"), MenuOnly),
-            "alert" => TestAlert(""),
-            "pause" => Pause(),
-            "resume" => Resume(),
-            "shutdown" => Offer("shutdown", ParseDuration("", 5), senderId),
-            "restart" => Offer("restart", ParseDuration("", 2), senderId),
+            "audio" => AudioReply(""),
+            "audiolocal" => AudioReply("local"),
+            "audiosteam" => AudioReply("stream"),
+            "shell" => ShellScreen(perms),
+            "exec" => new Reply(ExecHelpText, Nav("shell")),
+            "readonly" => ReadOnly(""),
+            "readonlyon" => ReadOnly("on"),
+            "readonlyoff" => ReadOnly("off"),
+            "power" => PowerScreen(perms),
+            "powershutdown" or "shutdown" => ShutdownPicker("shut"),
+            "powerrestart" or "restart" => ShutdownPicker("boot"),
             "sleep" => Offer("sleep", 0, senderId),
             "hibernate" => Offer("hibernate", 0, senderId),
-            "cancel" => new Reply("Done. " + _host.RemoteCancel(), MenuOnly),
-            "users" => Users(""),
-            _ => Handle(key, senderId, perms, owner, ""),
+            "cancel" => new Reply("Done. " + _host.RemoteCancel(), Nav("power")),
+            "alert" => TestAlert(""),
+            "rename" => StartRenamePicker(),
+            "help" => HelpScreen(),
+            "commands" => new Reply(CommandReference, Nav("help")),
+            "rights" => RightsPage(),
+            "whoami" => WhoAmI(senderId, "", perms, owner),
+            _ => Home(perms, owner),
         };
     }
 
     // -- timer and delay ----------------------------------------------------- #
+
+    // -- outage handling ----------------------------------------------------- #
+
+    private Reply Outage(HashSet<string> perms)
+    {
+        var watch = _host.MonitoringPaused
+            ? "<b>PAUSED</b> - an outage will not power this PC down"
+            : "<b>armed</b> - watching for power loss";
+        var timer = _host.TimerEnabled
+            ? $"<b>ON</b> - waits {DurationText(_host.ShutdownDelaySeconds)} after an outage"
+            : "<b>OFF</b> - alerts only, never powers off";
+        var lines = new List<string>
+        {
+            "<b>Outage handling</b>",
+            $"Watching: {watch}",
+            $"Auto-shutdown: {timer}",
+            "",
+            "Tap a setting. Timer and watch changes apply immediately.",
+        };
+        var rows = new List<IReadOnlyList<TgButton>>
+        {
+            new[]
+            {
+                new TgButton($"Timer: {(_host.TimerEnabled ? "ON" : "OFF")}", "menu:timer"),
+                new TgButton($"Delay: {Math.Max(1, (int)_host.ShutdownDelaySeconds / 60)} min", "menu:delay"),
+            },
+        };
+        rows.Add(_host.MonitoringPaused
+            ? new[] { new TgButton("Resume watching", "menu:resume") }
+            : new[] { new TgButton("Stop watching", "menu:pause") });
+        rows.AddRange(Nav());
+        return new Reply(string.Join("\n", lines), rows);
+    }
 
     private Reply Timer(string arguments)
     {
@@ -397,10 +577,13 @@ public sealed class CommandRouter
               "Outages still alert loudly, but this PC will never power itself off.";
         var buttons = new List<IReadOnlyList<TgButton>>
         {
-            new[] { new TgButton(_host.TimerEnabled ? "Turn OFF" : "Turn ON", "menu:timer") },
-            new[] { new TgButton("Change delay", "menu:delay") },
-            new[] { new TgButton("Menu", "menu:menu") },
+            new[]
+            {
+                new TgButton(_host.TimerEnabled ? "Turn OFF" : "Turn ON", "menu:timer"),
+                new TgButton("Change delay", "menu:delay"),
+            },
         };
+        buttons.AddRange(Nav("outage"));
         return new Reply(prefix + text, buttons);
     }
 
@@ -414,7 +597,7 @@ public sealed class CommandRouter
                 .Select(minutes => new TgButton($"{minutes} min", $"delay:{minutes * 60}"))
                 .ToArray());
         }
-        rows.Add(new[] { new TgButton("Menu", "menu:menu") });
+        rows.AddRange(Nav("outage"));
         return new Reply(
             $"Shutdown delay is <b>{DurationText(_host.ShutdownDelaySeconds)}</b>. Pick a new one:",
             rows);
@@ -430,11 +613,7 @@ public sealed class CommandRouter
         return new Reply(
             $"{prefix}Done - the shutdown delay is now <b>{DurationText(_host.ShutdownDelaySeconds)}</b> " +
             $"(timer {(_host.TimerEnabled ? "on" : "off")}). It applies from the next outage.",
-            new[]
-            {
-                new[] { new TgButton("Change delay", "menu:delay") },
-                new[] { new TgButton("Menu", "menu:menu") },
-            });
+            Nav("outage"));
     }
 
     // -- pause / resume ------------------------------------------------------ #
@@ -444,13 +623,21 @@ public sealed class CommandRouter
         _host.RequestPause();
         return new Reply(
             "Done - monitoring is paused.\n" +
-            "This PC will not shut down on power loss until you send /resume.", MenuOnly);
+            "This PC will not shut down on power loss until you tap Resume watching.",
+            new[]
+            {
+                new[] { new TgButton("Resume watching", "menu:resume") },
+            }.Concat(Nav("outage")).ToArray());
     }
 
     private Reply Resume()
     {
         _host.RequestResume();
-        return new Reply("Done - monitoring resumed. Watching the plugs again.", MenuOnly);
+        return new Reply("Done - monitoring resumed. Watching the sensors again.",
+            new[]
+            {
+                new[] { new TgButton("Stop watching", "menu:pause") },
+            }.Concat(Nav("outage")).ToArray());
     }
 
     // -- DND ----------------------------------------------------------------- #
@@ -529,13 +716,93 @@ public sealed class CommandRouter
         return new Reply($"{message}\n\n{QuietHours.StatusText(_host.Dnd)}", DndButtons());
     }
 
-    private static IReadOnlyList<IReadOnlyList<TgButton>> DndButtons() => new[]
+    private IReadOnlyList<IReadOnlyList<TgButton>> DndButtons()
     {
-        new[] { new TgButton("Silence 1 hour", "menu:dnd1h"), new TgButton("Silence 4 hours", "menu:dnd4h") },
-        new[] { new TgButton("Until I turn it back on", "menu:dndalways"), new TgButton("Alarm back on", "menu:dndoff") },
-        new[] { new TgButton("Quiet hours on/off", "menu:dndschedule") },
-        new[] { new TgButton("Menu", "menu:menu") },
-    };
+        var rows = new List<IReadOnlyList<TgButton>>
+        {
+            new[] { new TgButton("Silence 1 hour", "menu:dnd1h"), new TgButton("Silence 4 hours", "menu:dnd4h") },
+            new[] { new TgButton("Until I turn it back on", "menu:dndalways"), new TgButton("Alarm back on", "menu:dndoff") },
+            new[]
+            {
+                new TgButton("Quiet hours on/off", "menu:dndschedule"),
+                new TgButton("Quiet-hour presets", "menu:dndhours"),
+            },
+            new[]
+            {
+                new TgButton(_host.Dnd.Mode == QuietHours.ModeSilent
+                    ? "Silent: toast only" : "Silent: toast + beep off", "menu:dndmode"),
+                new TgButton(_host.Dnd.KeepCritical
+                    ? "Beep on outage: ON" : "Beep on outage: OFF", "menu:dndkeep"),
+            },
+        };
+        rows.AddRange(Nav("alarm"));
+        return rows;
+    }
+
+    private Reply QuietHoursScreen()
+    {
+        var dnd = _host.Dnd;
+        var lines = new List<string>
+        {
+            "<b>Quiet hours</b>",
+            dnd.Enabled ? QuietHours.ScheduleText(dnd) : "Quiet hours are <b>off</b>.",
+            "",
+            "Pick a window, or turn the schedule on and off. The alarm stays silent " +
+            "inside the window; Telegram alerts always arrive.",
+        };
+        var rows = new List<IReadOnlyList<TgButton>>
+        {
+            new[]
+            {
+                new TgButton("22:00 - 07:00", "menu:dndw1"),
+                new TgButton("23:00 - 08:00", "menu:dndw2"),
+            },
+            new[]
+            {
+                new TgButton("00:00 - 07:00", "menu:dndw3"),
+                new TgButton(dnd.Enabled ? "Turn quiet hours off" : "Turn quiet hours on", "menu:dndschedule"),
+            },
+            new[] { new TgButton("Type a custom window", "menu:dndcustom") },
+        };
+        rows.AddRange(Nav("alarm"));
+        return new Reply(string.Join("\n", lines), rows);
+    }
+
+    private Reply StartDndWindow(long senderId)
+    {
+        _input[senderId] = new PendingInput("dndwindow", "", DateTime.UtcNow.AddMinutes(5));
+        return new Reply(
+            "Send the quiet-hours window as <code>HH:MM-HH:MM</code>, for example " +
+            "<code>22:30-06:30</code>.\n\nThe next message you send will be used.",
+            new[]
+            {
+                new[] { new TgButton("Cancel", "menu:dndhours") },
+            });
+    }
+
+    private Reply ApplyDndWindow(string value)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(
+            value ?? "",
+            @"^(\d{1,2}:\d{2})\s*(?:-|to|until)\s*(\d{1,2}:\d{2})$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!match.Success)
+            return new Reply(
+                "That is not a window. Use 24-hour times like <code>22:00-07:00</code>.",
+                new[] { new[] { new TgButton("Try again", "menu:dndcustom"), new TgButton("Back", "menu:dndhours") } });
+
+        var start = QuietHours.ParseHhmm(match.Groups[1].Value, -1);
+        var end = QuietHours.ParseHhmm(match.Groups[2].Value, -1);
+        if (start < 0 || end < 0)
+            return new Reply(
+                "Those times are not valid. Use 24-hour HH:MM, e.g. 22:00.",
+                new[] { new[] { new TgButton("Try again", "menu:dndcustom"), new TgButton("Back", "menu:dndhours") } });
+
+        var message = _host.SetDndWindow(QuietHours.FormatHhmm(start), QuietHours.FormatHhmm(end));
+        return new Reply(
+            $"{message}\n\n{QuietHours.StatusText(_host.Dnd)}",
+            DndButtons());
+    }
 
     // -- names --------------------------------------------------------------- #
 
@@ -548,13 +815,119 @@ public sealed class CommandRouter
         var name = space < 0 ? "" : arguments[(space + 1)..].Trim();
         if (name.Length == 0)
             return new Reply(
-                "Add a name: <code>/name 1 Desk plug</code>\nor clear it: <code>/name 1 clear</code>",
+                "Add a name: <code>/name 1 Desk plug</code>\nor clear it: <code>/name 1 clear</code>\n\n" +
+                "You can also tap <b>Name a sensor</b> in the menu.",
                 new[]
                 {
                     new[] { new TgButton("Plugs", "menu:plugs"), new TgButton("Menu", "menu:menu") },
                 });
-        return new Reply(_host.RenamePlug(selector, name),
-            new[] { new[] { new TgButton("Plugs", "menu:plugs"), new TgButton("Menu", "menu:menu") } });
+        var text = name is "-" or "none" or "clear"
+            ? _host.RenamePlug(selector, "clear")
+            : _host.RenamePlug(selector, name);
+        return new Reply(text, PlugsButtons(perms));
+    }
+
+    private Reply StartRenamePicker()
+    {
+        var entries = _host.PlugEntries();
+        if (entries.Count == 0)
+            return new Reply(
+                "No sensors are configured yet.\nOpen Settings > Sensors on the PC, or run --discover.",
+                MenuOnly);
+        var rows = new List<IReadOnlyList<TgButton>>
+        {
+            new[] { new TgButton("Cancel", "menu:plugs") },
+        };
+        foreach (var entry in entries)
+            rows.Add(new[]
+            {
+                new TgButton($"{entry.Number}. {ShortLabel(entry)}", $"name:{entry.Number}"),
+            });
+        rows.Add(new[] { new TgButton("Menu", "menu:menu") });
+        return new Reply("Which sensor do you want to name?", rows);
+    }
+
+    private Reply StartRename(long senderId, string raw)
+    {
+        var selector = (raw ?? "").Trim();
+        if (selector.EndsWith(":clear", StringComparison.OrdinalIgnoreCase))
+        {
+            selector = selector[..^":clear".Length];
+            var cleared = _host.RenamePlug(selector, "clear");
+            return new Reply(cleared, PlugsButtons(new HashSet<string> { "names" }));
+        }
+
+        var entries = _host.PlugEntries();
+        var entry = entries.FirstOrDefault(row =>
+            row.Number.ToString() == selector ||
+            row.Host.Equals(selector, StringComparison.OrdinalIgnoreCase) ||
+            row.Mac.Equals(selector, StringComparison.OrdinalIgnoreCase));
+        if (entry is null)
+            return new Reply("That sensor no longer exists. Open Sensors from the menu to refresh.",
+                MenuOnly);
+
+        _input[senderId] = new PendingInput("rename", entry.Number.ToString(),
+            DateTime.UtcNow.AddMinutes(5));
+        return new Reply(
+            $"Send the new name for sensor {entry.Number} " +
+            $"(<code>{Alert.EscapeHtml(entry.Host)}</code>).\n" +
+            "One short message - up to 32 characters. The next message you send will be used as the name.",
+            new[] { new[] { new TgButton("Cancel", "menu:plugs"), new TgButton("Menu", "menu:menu") } });
+    }
+
+    /// <summary>
+    /// Plain text the bot asked for (a sensor name or a Telegram id). Returns
+    /// null when nothing is pending, so normal commands are unaffected.
+    /// </summary>
+    public Reply? TryPendingInput(long senderId, string text, HashSet<string> perms, bool owner)
+    {
+        PruneInput();
+        if (!_input.TryGetValue(senderId, out var pending))
+            return null;
+        if (pending.Expired)
+        {
+            _input.Remove(senderId);
+            return new Reply("That prompt expired. Open the menu and try again.", MenuOnly);
+        }
+
+        _input.Remove(senderId);
+        var value = (text ?? "").Trim();
+        if (value.Length == 0)
+            return new Reply("Nothing was sent, so nothing changed.", MenuOnly);
+
+        return pending.Kind switch
+        {
+            "rename" when perms.Contains("names") => new Reply(
+                _host.RenamePlug(pending.Argument, value), PlugsButtons(perms)),
+            "rename" => Denied("names"),
+            "useradd" when owner => AddPerson(value),
+            "useradd" => new Reply("Only the owner can manage people and rights.", MenuOnly),
+            "dndwindow" when perms.Contains("alarm") => ApplyDndWindow(value),
+            "dndwindow" => Denied("alarm"),
+            _ => new Reply("That prompt is no longer valid.", MenuOnly),
+        };
+    }
+
+    private static string ShortLabel(PlugEntry entry)
+    {
+        var text = entry.DisplayName.Length > 0 && entry.DisplayName != "unnamed"
+            ? entry.DisplayName
+            : entry.Host;
+        return text.Length > 24 ? text[..24] : text;
+    }
+
+    private static IReadOnlyList<IReadOnlyList<TgButton>> PlugsButtons(HashSet<string> perms) =>
+        perms.Contains("names")
+            ? new[]
+            {
+                new[] { new TgButton("Name a sensor", "menu:rename"), new TgButton("Menu", "menu:menu") },
+            }
+            : MenuOnly;
+
+    private void PruneInput()
+    {
+        foreach (var key in _input.Where(pair => pair.Value.Expired).Select(pair => pair.Key).ToList())
+            _input.Remove(key);
     }
 
     // -- alert / sessions / rdp ---------------------------------------------- #
@@ -562,24 +935,31 @@ public sealed class CommandRouter
     private Reply TestAlert(string arguments)
     {
         var seconds = Clamp(IntValue(arguments, 15), 3, MaxAlertSeconds);
-        _host.ShowTestAlert(seconds);
-        return new Reply(
-            $"Done - the full-screen alert is showing on the PC for {seconds} s.\n" +
-            "This is a preview only; nothing will power off.");
+        var shown = _host.ShowTestAlert(seconds);
+        return new Reply(shown
+            ? $"Done - the full-screen alert is showing on the PC for {seconds} s.\n" +
+              "This is a preview only; nothing will power off."
+            : "Could not show the alert on the PC - UPSGuard is not running in a desktop " +
+              "session right now (for example, only the boot monitor is active). " +
+              "Sign in on the PC and try again.");
     }
 
-    private Reply Rdp(string arguments)
+    private Reply Rdp(string arguments, long senderId, HashSet<string> perms)
     {
         var arg = arguments.Trim().ToLowerInvariant();
         return arg switch
         {
             "" => new Reply(
-                "Send /rdp fix to disconnect RDP sessions AND repair stream helpers in one step " +
-                "(apps keep running), or /rdp disconnect to only close the sessions.",
-                RdpButtons(new HashSet<string> { "remote", "sessions" })),
-            "disconnect" or "off" or "kick" or "close" => Offer("disconnect-rdp", 0, 0),
-            "fix" or "fixall" or "repair" => Offer("rdp-fix", 0, 0),
-            _ => new Reply("Use /rdp disconnect or /rdp fix.", MenuOnly),
+                "Tap a button below. <b>Fix streams</b> disconnects RDP sessions AND repairs " +
+                "stream helpers in one step (apps keep running).",
+                RdpButtons(perms)),
+            "disconnect" or "off" or "kick" or "close" when perms.Contains("remote") =>
+                Offer("disconnect-rdp", 0, senderId),
+            "fix" or "fixall" or "repair" when perms.Contains("remote") =>
+                Offer("rdp-fix", 0, senderId),
+            "disconnect" or "off" or "kick" or "close" or "fix" or "fixall" or "repair" =>
+                Denied("remote"),
+            _ => new Reply("Use /rdp disconnect or /rdp fix, or tap a button.", RdpButtons(perms)),
         };
     }
 
@@ -592,8 +972,107 @@ public sealed class CommandRouter
                 new TgButton("Disconnect RDP", "menu:rdpdisc"),
                 new TgButton("Fix streams", "menu:rdpfix"),
             });
-        rows.Add(new[] { new TgButton("Menu", "menu:menu") });
+        rows.Add(new[] { new TgButton("PC sessions", "menu:sessions") });
+        rows.AddRange(Nav());
         return rows;
+    }
+
+    private Reply SessionsScreen(HashSet<string> perms)
+    {
+        var rows = new List<IReadOnlyList<TgButton>>();
+        if (perms.Contains("remote"))
+        {
+            rows.Add(new[]
+            {
+                new TgButton("Disconnect RDP", "menu:rdpdisc"),
+                new TgButton("Fix streams", "menu:rdpfix"),
+            });
+        }
+        rows.Add(new[] { new TgButton("Refresh", "menu:sessions") });
+        rows.AddRange(Nav());
+        return new Reply(_host.SessionsText(), rows);
+    }
+
+    // -- audio --------------------------------------------------------------- #
+
+    private Reply AudioReply(string token)
+    {
+        var arg = (token ?? "").Trim();
+        var text = arg.Length == 0 ? _host.AudioList() : _host.AudioSwitch(arg);
+        return new Reply(text, AudioButtons());
+    }
+
+    private IReadOnlyList<IReadOnlyList<TgButton>> AudioButtons()
+    {
+        var rows = new List<IReadOnlyList<TgButton>>();
+        var labels = _host.AudioDeviceLabels();
+        var row = new List<TgButton>();
+        for (var i = 0; i < labels.Count; i++)
+        {
+            var label = labels[i];
+            var text = $"{i + 1}. {(label.Length > 22 ? label[..22] : label)}";
+            row.Add(new TgButton(text, $"audio:{i + 1}"));
+            if (row.Count == 2)
+            {
+                rows.Add(row.ToArray());
+                row.Clear();
+            }
+        }
+        if (row.Count > 0)
+            rows.Add(row.ToArray());
+
+        rows.Add(new[]
+        {
+            new TgButton("Local speaker", "menu:audiolocal"),
+            new TgButton("Steam stream", "menu:audiosteam"),
+        });
+        rows.Add(new[] { new TgButton("Refresh", "menu:audio"), new TgButton("Menu", "menu:menu") });
+        return rows;
+    }
+
+    // -- power --------------------------------------------------------------- #
+
+    private Reply PowerScreen(HashSet<string> perms)
+    {
+        var lines = new List<string>
+        {
+            "<b>Power this PC</b>",
+            $"Auto-shutdown timer: {(_host.TimerEnabled ? "ON" : "OFF")}",
+            $"Shutdown delay: {DurationText(_host.ShutdownDelaySeconds)}",
+            "",
+            "Each action asks for confirmation first. Nothing happens on one tap.",
+        };
+        var rows = new List<IReadOnlyList<TgButton>>
+        {
+            new[] { new TgButton("Shut down", "menu:powershutdown"), new TgButton("Restart", "menu:powerrestart") },
+            new[] { new TgButton("Sleep", "menu:sleep"), new TgButton("Hibernate", "menu:hibernate") },
+            new[] { new TgButton("Cancel countdown", "menu:cancel") },
+        };
+        rows.AddRange(Nav());
+        return new Reply(string.Join("\n", lines), rows);
+    }
+
+    private Reply ShutdownPicker(string kind)
+    {
+        var shutdown = kind == "shut";
+        var rows = new List<IReadOnlyList<TgButton>>();
+        var choices = new[] { 2, 5, 10, 15, 30, 60 };
+        for (var i = 0; i < choices.Length; i += 3)
+        {
+            rows.Add(choices.Skip(i).Take(3)
+                .Select(minutes => new TgButton($"{minutes} min", $"{kind}:{minutes * 60}"))
+                .ToArray());
+        }
+        rows.Add(new[]
+        {
+            new TgButton("Now", $"{kind}:0"),
+            new TgButton("Back", "menu:power"),
+        });
+        return new Reply(
+            shutdown
+                ? "When should the PC shut down?"
+                : "When should the PC restart?",
+            rows);
     }
 
     // -- power confirmations ------------------------------------------------- #
@@ -605,7 +1084,7 @@ public sealed class CommandRouter
                 "A power outage countdown is already running.\nSend /cancel first if you want to stop it.");
 
         var label = Labels.GetValueOrDefault(action, action);
-        var token = Guid.NewGuid().ToString("N")[..6];
+        var token = Guid.NewGuid().ToString("N")[..10];
         PrunePending();
         _pending[token] = new PendingAction(action, Math.Max(MinDelaySeconds, seconds),
             DateTime.UtcNow.AddSeconds(ConfirmTtlSeconds), senderId);
@@ -654,10 +1133,11 @@ public sealed class CommandRouter
 
         return pending.Action switch
         {
-            "disconnect-rdp" => new Reply("Done. " + _host.DisconnectRdp(), MenuOnly),
-            "rdp-fix" => new Reply("Done. " + _host.DisconnectRdp() + "\n" + _host.RepairStreams(), MenuOnly),
-            "streamfix" => new Reply("Done. " + _host.RepairStreams(), MenuOnly),
-            _ => new Reply("Done. " + _host.PowerAction(pending.Action, (int)Math.Round(pending.Seconds)), MenuOnly),
+            "disconnect-rdp" => new Reply("Done. " + _host.DisconnectRdp(), Nav("sessions")),
+            "rdp-fix" => new Reply("Done. " + _host.DisconnectRdp() + "\n" + _host.RepairStreams(), Nav("sessions")),
+            "streamfix" => new Reply("Done. " + _host.RepairStreams(), Nav("sessions")),
+            _ => new Reply("Done. " + _host.PowerAction(pending.Action, (int)Math.Round(pending.Seconds)),
+                Nav("power")),
         };
     }
 
@@ -669,6 +1149,34 @@ public sealed class CommandRouter
     }
 
     // -- exec ---------------------------------------------------------------- #
+
+    private Reply ShellScreen(HashSet<string> perms)
+    {
+        var lines = new List<string>
+        {
+            "<b>Shell access</b>",
+            $"Read-only mode: {(_host.ReadOnlyExec ? "<b>ON</b>" : "off")}",
+            "",
+            "Open a session, then send your exec password as the next message. " +
+            "The password message is deleted as soon as it is read, and the whole " +
+            "conversation is wiped when the session closes.",
+        };
+        if (!_host.IsElevated)
+            lines.Add("\n<i>UPSGuard is not running as admin right now, so elevated sessions are unavailable.</i>");
+
+        var rows = new List<IReadOnlyList<TgButton>>
+        {
+            new[] { new TgButton("Open session", "exec:open") },
+        };
+        if (_host.IsElevated)
+            rows.Add(new[] { new TgButton("Open elevated session", "exec:openadmin") });
+        rows.Add(new[]
+        {
+            new TgButton(_host.ReadOnlyExec ? "Read-only: ON" : "Read-only: OFF", "menu:readonly"),
+        });
+        rows.AddRange(Nav());
+        return new Reply(string.Join("\n", lines), rows);
+    }
 
     private Reply ReadOnly(string arguments)
     {
@@ -701,11 +1209,11 @@ public sealed class CommandRouter
             {
                 new[]
                 {
-                    new TgButton("Turn ON", "menu:readonlyon"),
-                    new TgButton("Turn OFF", "menu:readonlyoff"),
-                },
-                new[] { new TgButton("Menu", "menu:menu") },
-            });
+                        new TgButton("Turn ON", "menu:readonlyon"),
+                        new TgButton("Turn OFF", "menu:readonlyoff"),
+                    },
+                    new[] { new TgButton("Back to shell", "menu:shell") },
+                });
     }
 
     private string RunText() =>
@@ -728,25 +1236,10 @@ public sealed class CommandRouter
         var sub = parts.Length > 0 ? parts[0].ToLowerInvariant() : "";
 
         if (sub.Length == 0)
-        {
-            var lines = new List<string> { "<b>People who may use this bot</b>" };
-            var owner = Permissions.OwnerId(telegram);
-            lines.Add($"{owner}: owner - every right");
-            foreach (var (userId, entry) in telegram.Users)
-                lines.Add($"{userId}: {Permissions.Summary(Permissions.Normalise(entry))}");
-            if (telegram.Users.Count == 0)
-                lines.Add("Nobody else yet.");
-            lines.Add("\n<code>/users add 123456789 viewer</code> or <code>/users rights</code>.");
-            return new Reply(string.Join("\n", lines), MenuOnly);
-        }
+            return PeoplePage();
 
         if (sub == "rights")
-        {
-            var lines = new List<string> { "<b>Rights</b>" };
-            lines.AddRange(Permissions.Catalog.Select(pair => $"{pair.Key} - {pair.Value}"));
-            lines.Add("\nPresets: " + string.Join(", ", Permissions.Presets.Keys));
-            return new Reply(string.Join("\n", lines), MenuOnly);
-        }
+            return RightsPage();
 
         if (parts.Length < 2 || !long.TryParse(parts[1], out var id))
             return new Reply("Which Telegram id? Example: <code>/users add 123456789 viewer</code>.");
@@ -758,11 +1251,12 @@ public sealed class CommandRouter
             {
                 var preset = parts.Length > 2 ? parts[2].ToLowerInvariant() : "viewer";
                 var rights = Permissions.Presets.TryGetValue(preset, out var set)
-                    ? set
+                    ? new HashSet<string>(set, StringComparer.OrdinalIgnoreCase)
                     : Permissions.Presets["viewer"];
                 telegram.Users[key] = JsonSerializer.SerializeToElement(rights.ToArray());
                 _host.SaveConfig();
-                return new Reply($"{key} may now use the bot: {Permissions.Summary(rights)}.", MenuOnly);
+                return new Reply($"{key} may now use the bot: {Permissions.Summary(rights)}.",
+                    new[] { new[] { new TgButton("Back to people", "menu:users") } });
             }
             case "allow":
             {
@@ -771,21 +1265,31 @@ public sealed class CommandRouter
                 var rights = telegram.Users.TryGetValue(key, out var entry)
                     ? Permissions.Normalise(entry)
                     : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                rights.UnionWith(Permissions.Normalise(JsonSerializer.SerializeToElement(parts[2])));
+                rights.UnionWith(Permissions.Normalise(JsonSerializer.SerializeToElement(
+                    string.Join(",", parts.Skip(2)))));
                 telegram.Users[key] = JsonSerializer.SerializeToElement(rights.ToArray());
                 _host.SaveConfig();
-                return new Reply($"{key} now has: {Permissions.Summary(rights)}.", MenuOnly);
+                return new Reply($"{key} now has: {Permissions.Summary(rights)}.",
+                    new[] { new[] { new TgButton("Edit person", $"user:{key}") } });
             }
             case "deny":
             {
+                if (parts.Length < 3)
+                    return new Reply("Which right? Example: <code>/users deny 123456789 alarm</code>.");
                 if (!telegram.Users.TryGetValue(key, out var entry))
                     return new Reply($"{key} is not in the list.");
                 var rights = Permissions.Normalise(entry);
-                rights.ExceptWith(Permissions.Normalise(JsonSerializer.SerializeToElement(
-                    parts.Length > 2 ? parts[2] : "")));
+                var removed = Permissions.Normalise(JsonSerializer.SerializeToElement(
+                    string.Join(",", parts.Skip(2))));
+                if (removed.Contains("view") && rights.Contains("view") && rights.Count == 1)
+                    return new Reply(
+                        "Every person needs the view right. Remove the person instead if they " +
+                        "should lose all access.");
+                rights.ExceptWith(removed);
                 telegram.Users[key] = JsonSerializer.SerializeToElement(rights.ToArray());
                 _host.SaveConfig();
-                return new Reply($"{key} now has: {Permissions.Summary(rights)}.", MenuOnly);
+                return new Reply($"{key} now has: {Permissions.Summary(rights)}.",
+                    new[] { new[] { new TgButton("Edit person", $"user:{key}") } });
             }
             case "set":
             {
@@ -793,14 +1297,16 @@ public sealed class CommandRouter
                 var rights = Permissions.Normalise(JsonSerializer.SerializeToElement(string.Join(",", words)));
                 telegram.Users[key] = JsonSerializer.SerializeToElement(rights.ToArray());
                 _host.SaveConfig();
-                return new Reply($"{key} now has: {Permissions.Summary(rights)}.", MenuOnly);
+                return new Reply($"{key} now has: {Permissions.Summary(rights)}.",
+                    new[] { new[] { new TgButton("Edit person", $"user:{key}") } });
             }
             case "remove":
             {
                 if (!telegram.Users.Remove(key))
                     return new Reply($"{key} is not in the list.");
                 _host.SaveConfig();
-                return new Reply($"Removed {key} - they can no longer use the bot.", MenuOnly);
+                return new Reply($"Removed {key} - they can no longer use the bot.",
+                    new[] { new[] { new TgButton("Back to people", "menu:users") } });
             }
             default:
                 return new Reply("Use /users, /users add, /users allow, /users deny, /users set, " +
@@ -808,24 +1314,206 @@ public sealed class CommandRouter
         }
     }
 
+    private Reply PeoplePage(string note = "")
+    {
+        var telegram = _host.Telegram;
+        var owner = Permissions.OwnerId(telegram);
+        var lines = new List<string> { "<b>People who may use this bot</b>" };
+        if (note.Length > 0)
+            lines.Add(note);
+        lines.Add($"{owner}: owner - every right");
+        var rows = new List<IReadOnlyList<TgButton>>
+        {
+            new[] { new TgButton("Add person", "user:add") },
+        };
+        foreach (var (userId, entry) in telegram.Users)
+        {
+            var rights = Permissions.Normalise(entry);
+            lines.Add($"{userId}: {Permissions.Summary(rights)}");
+            var label = rights.Count > 0
+                ? $"{userId} - {string.Join(",", rights.OrderBy(right => right))}"
+                : $"{userId} - no rights";
+            rows.Add(new[]
+            {
+                new TgButton(label.Length > 60 ? label[..60] : label, $"user:{userId}"),
+            });
+        }
+        if (telegram.Users.Count == 0)
+            lines.Add("Nobody else yet.");
+        lines.Add("\nTap a person to toggle their rights. Changes apply immediately.");
+
+        rows.Add(new[]
+        {
+            new TgButton("My Telegram id", "menu:whoami"),
+            new TgButton("What rights mean", "menu:rights"),
+        });
+        rows.Add(new[] { new TgButton("Menu", "menu:menu") });
+        return new Reply(string.Join("\n", lines), rows);
+    }
+
+    private Reply PeopleAction(string raw, long senderId)
+    {
+        var telegram = _host.Telegram;
+        var parts = raw.Split(':', 3);
+        var head = parts.Length > 0 ? parts[0].Trim() : "";
+
+        if (head.Equals("add", StringComparison.OrdinalIgnoreCase))
+        {
+            _input[senderId] = new PendingInput("useradd", "", DateTime.UtcNow.AddMinutes(5));
+            return new Reply(
+                "Send the person's numeric Telegram id (they can get it with /whoami in this bot).\n" +
+                "Example: <code>123456789</code>.\n\n" +
+                "They start with view-only access; you can give more rights by tapping them afterwards.",
+                new[] { new[] { new TgButton("Cancel", "menu:users") } });
+        }
+        if (head.Equals("rm", StringComparison.OrdinalIgnoreCase) && parts.Length > 1)
+            return RemovePerson(parts[1]);
+
+        var id = head;
+        if (!long.TryParse(id, out _) || !telegram.Users.ContainsKey(id))
+            return new Reply("That person is no longer in the list.", new[]
+            {
+                new[] { new TgButton("Back to people", "menu:users") },
+            });
+
+        if (parts.Length >= 3)
+            return ToggleRight(id, parts[2]);
+        return UserEditor(id, "");
+    }
+
+    private Reply UserEditor(string id, string note)
+    {
+        var telegram = _host.Telegram;
+        if (!telegram.Users.TryGetValue(id, out var entry))
+            return new Reply("That person is no longer in the list.",
+                new[] { new[] { new TgButton("Back to people", "menu:users") } });
+
+        var rights = Permissions.Normalise(entry);
+        var lines = new List<string>
+        {
+            $"<b>Person {id}</b>",
+            $"Rights: {Permissions.Summary(rights)}",
+        };
+        if (note.Length > 0)
+            lines.Add("");
+        if (note.Length > 0)
+            lines.Add(note);
+        lines.Add("");
+        lines.Add("Tap a right to turn it on or off. Changes save immediately.");
+
+        var rows = new List<IReadOnlyList<TgButton>>();
+        foreach (var right in Permissions.Catalog.Keys)
+        {
+            var mark = rights.Contains(right) ? "✓ " : "· ";
+            rows.Add(new[]
+            {
+                new TgButton($"{mark}{right} - {Permissions.Catalog[right]}", $"user:{id}:{right}"),
+            });
+        }
+        rows.Add(new[]
+        {
+            new TgButton("Remove this person", $"userrm:{id}"),
+            new TgButton("Back to people", "menu:users"),
+        });
+        rows.Add(new[] { new TgButton("Menu", "menu:menu") });
+        return new Reply(string.Join("\n", lines), rows);
+    }
+
+    private Reply ToggleRight(string id, string right)
+    {
+        var telegram = _host.Telegram;
+        if (!telegram.Users.TryGetValue(id, out var entry))
+            return new Reply("That person is no longer in the list.");
+
+        var canonical = Permissions.Catalog.ContainsKey(right) ? right
+            : Permissions.Aliases.TryGetValue(right, out var alias) ? alias
+            : "";
+        if (canonical.Length == 0)
+            return UserEditor(id, "That is not a right.");
+
+        var rights = Permissions.Normalise(entry);
+        string note;
+        if (rights.Contains(canonical))
+        {
+            if (canonical.Equals("view", StringComparison.OrdinalIgnoreCase) && rights.Count == 1)
+                return UserEditor(id, "Every person needs view. Remove the person instead.");
+            rights.Remove(canonical);
+            note = $"Turned off {canonical}.";
+        }
+        else
+        {
+            rights.Add(canonical);
+            note = $"Turned on {canonical}.";
+        }
+
+        telegram.Users[id] = JsonSerializer.SerializeToElement(rights.ToArray());
+        _host.SaveConfig();
+        return UserEditor(id, note);
+    }
+
+    private Reply RemovePerson(string id)
+    {
+        var telegram = _host.Telegram;
+        if (!telegram.Users.Remove(id))
+            return new Reply("That person is already gone.", new[]
+            {
+                new[] { new TgButton("Back to people", "menu:users") },
+            });
+        _host.SaveConfig();
+        return PeoplePage($"Removed <code>{id}</code>.");
+    }
+
+    private Reply AddPerson(string value)
+    {
+        var raw = value.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
+        if (!long.TryParse(raw, out var id) || id <= 0)
+            return new Reply(
+                "That is not a numeric Telegram id. Ask the person to send /whoami to this bot, " +
+                "then send just the number.",
+                new[] { new[] { new TgButton("Back to people", "menu:users") } });
+
+        var telegram = _host.Telegram;
+        if (Permissions.OwnerId(telegram) == id)
+            return PeoplePage("That id belongs to the owner - no change needed.");
+
+        telegram.Users[id.ToString()] = JsonSerializer.SerializeToElement(new[] { "view" });
+        _host.SaveConfig();
+        return PeoplePage($"Added <code>{id}</code> with view-only access.");
+    }
+
+    private Reply RightsPage()
+    {
+        var lines = new List<string> { "<b>Rights</b>" };
+        lines.AddRange(Permissions.Catalog.Select(pair => $"{pair.Key} - {pair.Value}"));
+        lines.Add("\nPresets: " + string.Join(", ", Permissions.Presets.Keys));
+        lines.Add("\nTap a person on the People page to toggle these.");
+        return new Reply(string.Join("\n", lines), new[]
+        {
+            new[] { new TgButton("Back to people", "menu:users") },
+        });
+    }
+
     // -- helpers ------------------------------------------------------------- #
 
     /// <summary>Seconds from "90s", "5m", "2h" or a bare number of minutes.</summary>
     public static int ParseDuration(string text, int defaultMinutes)
     {
+        var fallback = (int)Math.Clamp((long)Math.Max(0, defaultMinutes) * 60L, 10L, 604_800L);
         var token = (text ?? "").Trim().ToLowerInvariant().Split(' ')[0];
         var match = System.Text.RegularExpressions.Regex.Match(token, @"^(\d+)\s*(s|m|h)?$");
-        if (!match.Success)
-            return Math.Max(10, defaultMinutes * 60);
-        var value = int.Parse(match.Groups[1].Value);
+        if (!match.Success || !long.TryParse(match.Groups[1].Value, out var value))
+            return fallback;
+
         var unit = match.Groups[2].Value;
         var seconds = unit switch
         {
             "s" => value,
-            "h" => value * 3600,
-            _ => value * 60,
+            "h" => value * 3600L,
+            _ => value * 60L,
         };
-        return Math.Max(10, seconds);
+        // Keep a typo such as /shutdown 999999999h from overflowing or scheduling
+        // an action weeks away.
+        return (int)Math.Clamp(seconds, 10L, 604_800L);
     }
 
     public static string DurationText(double seconds)
@@ -844,7 +1532,49 @@ public sealed class CommandRouter
         return int.TryParse(token, out var value) ? value : fallback;
     }
 
+    private static int Seconds(string raw, int fallback) =>
+        int.TryParse((raw ?? "").Trim(), out var value) ? Math.Max(10, value) : fallback;
+
     private static int Clamp(int value, int low, int high) => Math.Max(low, Math.Min(high, value));
+
+    private Reply HelpScreen()
+    {
+        var rows = new List<IReadOnlyList<TgButton>>
+        {
+            new[] { new TgButton("Command list", "menu:commands"), new TgButton("My Telegram id", "menu:whoami") },
+            new[] { new TgButton("Test alert", "menu:alert") },
+        };
+        rows.AddRange(Nav());
+        return new Reply(
+            "<b>Help</b>\n" +
+            "Everything is a button here - you never have to type a command. " +
+            "Every screen has <b>Back</b> and <b>Menu</b>.\n\n" +
+            "Power actions always ask you to confirm first.\n" +
+            "Typed commands still work if you prefer them.",
+            rows);
+    }
+
+    public const string CommandReference =
+        "<b>Typed commands</b> (optional - the buttons do all of this)\n\n" +
+        "/start or /menu - open the button menu\n" +
+        "/status - state, sensors and countdown\n" +
+        "/plugs - every monitored sensor\n" +
+        "/last - how the PC went down last time\n" +
+        "/whoami - your Telegram id and rights\n" +
+        "/timer on|off - auto-shutdown after an outage\n" +
+        "/delay 10m - wait before powering down\n" +
+        "/pause and /resume - stop or restart watching\n" +
+        "/dnd 1h, /dnd always, /dnd off - silence the PC alarm\n" +
+        "/dnd schedule 22:00-07:00 - recurring quiet hours\n" +
+        "/name 1 Desk plug - rename a sensor\n" +
+        "/alert - preview the full-screen warning\n" +
+        "/sessions, /rdp disconnect, /rdp fix, /streamfix\n" +
+        "/audio, /audio 2, /audio local, /audio stream\n" +
+        "/users ... - people and rights (owner only)\n" +
+        "/shutdown 5m, /restart 2m, /sleep, /hibernate\n" +
+        "/cancel - undo a countdown\n" +
+        "/run - open a shell session\n" +
+        "/readonly on|off - restrict shell sessions";
 
     public const string HelpText =
         "<b>UPSGuard - what the bot can do</b>\n" +

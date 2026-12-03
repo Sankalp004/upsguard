@@ -103,22 +103,31 @@ public sealed class TelegramBot : IDisposable
     {
         var commands = new (string Command, string Description)[]
         {
-            ("status", "Plug state and countdown"),
-            ("plugs", "Every monitored plug"),
+            ("menu", "Tap-through control panel"),
+            ("start", "Open the button menu"),
+            ("status", "State, sensors and countdown"),
+            ("plugs", "Every monitored sensor"),
             ("last", "How the PC went down last time"),
-            ("menu", "Buttons for everything"),
+            ("whoami", "Show your Telegram id and rights"),
             ("help", "What this bot can do"),
             ("timer", "Auto-shutdown on or off"),
             ("delay", "How long to wait before shutting down"),
             ("pause", "Stop watching for power loss"),
             ("resume", "Start watching again"),
             ("dnd", "Silence the PC alarm"),
+            ("name", "Name a sensor"),
+            ("alert", "Preview the full-screen alert"),
             ("audio", "Switch the playback device"),
             ("sessions", "Console and RDP sessions"),
             ("rdp", "Disconnect RDP sessions"),
             ("streamfix", "Repair stuck stream helpers"),
+            ("users", "People and their rights"),
             ("shutdown", "Power the PC off"),
             ("restart", "Reboot the PC"),
+            ("sleep", "Suspend the PC"),
+            ("hibernate", "Hibernate the PC"),
+            ("run", "Open a shell session"),
+            ("readonly", "Exec read-only mode"),
             ("cancel", "Undo a countdown"),
         };
         await _client.SetMyCommandsAsync(commands, token).ConfigureAwait(false);
@@ -157,6 +166,7 @@ public sealed class TelegramBot : IDisposable
         var owner = Permissions.OwnerId(_telegram) == sender.Id;
         var text = (message?.Text ?? "").Trim();
         var data = callback?.Data ?? "";
+        var answer = "OK";
 
         try
         {
@@ -167,31 +177,38 @@ public sealed class TelegramBot : IDisposable
             {
                 if (!rights.Contains("power"))
                 {
+                    answer = "You do not have the power right";
                     await SendAsync(chatId,
                         "You do not have the power right, so you cannot cancel. " +
                         "Send /status to see what is happening.", null, token).ConfigureAwait(false);
-                    if (callbackId is not null)
-                        await _client.AnswerCallbackAsync(callbackId, "", token).ConfigureAwait(false);
                     return;
                 }
                 _host.RequestCancel("cancelled from Telegram");
-                if (callbackId is not null)
-                    await _client.AnswerCallbackAsync(callbackId, "Cancelling shutdown", token)
-                        .ConfigureAwait(false);
+                answer = "Cancelling shutdown";
                 return;
             }
 
             // /run sessions own plain text before anything else.
-            if (callbackId is null && await ExecIncomingAsync(text, chatId, sender.Id, owner, token)
+            if (callbackId is null && await ExecIncomingAsync(
+                    text, chatId, sender.Id, owner, message?.MessageId, token)
                     .ConfigureAwait(false))
                 return;
 
             if (data.StartsWith("exec:", StringComparison.Ordinal))
             {
                 await ExecCallbackAsync(data, chatId, sender.Id, rights, owner, token).ConfigureAwait(false);
-                if (callbackId is not null)
-                    await _client.AnswerCallbackAsync(callbackId, "OK", token).ConfigureAwait(false);
                 return;
+            }
+
+            // A name or Telegram id the bot asked for in a previous screen.
+            if (callbackId is null && text.Length > 0 && !text.StartsWith('/'))
+            {
+                var pending = _router.TryPendingInput(sender.Id, text, rights, owner);
+                if (pending is not null)
+                {
+                    await SendAsync(chatId, pending.Text, pending.Buttons, token).ConfigureAwait(false);
+                    return;
+                }
             }
 
             if (data.Length == 0 && !text.StartsWith('/'))
@@ -200,7 +217,14 @@ public sealed class TelegramBot : IDisposable
             _log.Info($"Command from {sender.Id} ({sender.FirstName}): {(data.Length > 0 ? data : text)}");
             var reply = _router.Handle(data.Length > 0 ? data : text,
                 sender.Id, rights, owner, sender.FirstName);
-            await SendAsync(chatId, reply.Text, reply.Buttons, token).ConfigureAwait(false);
+            // Button presses edit their own message, so the chat behaves like an
+            // app instead of filling up with every screen you visited.
+            var editId = callback?.Message?.MessageId;
+            if (!await RespondAsync(chatId, editId, reply.Text, reply.Buttons, token)
+                    .ConfigureAwait(false))
+            {
+                await SendAsync(chatId, reply.Text, reply.Buttons, token).ConfigureAwait(false);
+            }
         }
         catch (Exception ex)
         {
@@ -211,12 +235,22 @@ public sealed class TelegramBot : IDisposable
         finally
         {
             if (callbackId is not null)
-                await _client.AnswerCallbackAsync(callbackId, "OK", token).ConfigureAwait(false);
+                await _client.AnswerCallbackAsync(callbackId, answer, token).ConfigureAwait(false);
         }
     }
 
     private ExecSession? _execSessionsForChat(string chatId) =>
         _exec.Values.FirstOrDefault(session => session.ChatId == chatId);
+
+    private async Task<bool> RespondAsync(
+        string chatId, long? editId, string text,
+        IReadOnlyList<IReadOnlyList<TgButton>>? buttons, CancellationToken token)
+    {
+        if (editId is not > 0)
+            return false;
+        return await _client.EditMessageAsync(chatId, editId.Value, text, buttons, token)
+            .ConfigureAwait(false);
+    }
 
     private bool ShouldReject(long senderId)
     {
@@ -235,7 +269,8 @@ public sealed class TelegramBot : IDisposable
     }
 
     private async Task<bool> ExecIncomingAsync(
-        string text, string chatId, long senderId, bool owner, CancellationToken token)
+        string text, string chatId, long senderId, bool owner, long? messageId,
+        CancellationToken token)
     {
         if (text.Length == 0)
             return false;
@@ -244,7 +279,7 @@ public sealed class TelegramBot : IDisposable
         var parts = low.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length > 0 && parts[0] == "/run")
         {
-            await ExecRunAsync(string.Join(" ", parts.Skip(1)), chatId, senderId, owner, token)
+            await ExecRunAsync(string.Join(" ", parts.Skip(1)), chatId, senderId, owner, messageId, token)
                 .ConfigureAwait(false);
             return true;
         }
@@ -256,6 +291,12 @@ public sealed class TelegramBot : IDisposable
 
         if (session.State == "await")
         {
+            // Wipe the bot's prompt and the password message itself. A password
+            // should never stay visible in the chat history.
+            await WipeTrackedAsync(session, token).ConfigureAwait(false);
+            if (messageId is > 0)
+                await _client.DeleteMessageAsync(chatId, messageId.Value, token).ConfigureAwait(false);
+
             if (PasswordOk(session.Level, text))
             {
                 session.State = "open";
@@ -265,7 +306,7 @@ public sealed class TelegramBot : IDisposable
                     $"<b>Exec session open</b> ({scope} rights).\n" +
                     "Send shell commands as plain messages - they run as " +
                     (session.Level == "admin" ? "an elevated" : "the UPSGuard user") +
-                    " account. Type <code>lock</code> to close and wipe this chat. " +
+                    " account. Tap <b>Close session</b> to close and wipe this chat. " +
                     "Auto-closes after 10 min idle.", token).ConfigureAwait(false);
             }
             else
@@ -279,17 +320,32 @@ public sealed class TelegramBot : IDisposable
         session.Deadline = DateTime.UtcNow.AddSeconds(ExecTtlSeconds);
         if (low is "lock" or "exit" or "done" or "close" or "logout")
         {
+            if (messageId is > 0)
+                await _client.DeleteMessageAsync(chatId, messageId.Value, token).ConfigureAwait(false);
             await ExecCloseAsync(senderId, "Exec session closed - wiped.", token).ConfigureAwait(false);
             return true;
         }
 
+        // Remember the command too, so closing the session wipes the whole
+        // conversation rather than only the bot's replies.
+        if (messageId is > 0)
+            session.MessageIds.Add(messageId.Value);
         var output = _host.ExecCommand(text);
         await ExecSendAsync(session, output, token).ConfigureAwait(false);
         return true;
     }
 
+    private async Task WipeTrackedAsync(ExecSession session, CancellationToken token)
+    {
+        var ids = session.MessageIds.ToList();
+        session.MessageIds.Clear();
+        foreach (var id in ids)
+            await _client.DeleteMessageAsync(session.ChatId, id, token).ConfigureAwait(false);
+    }
+
     private async Task ExecRunAsync(
-        string argument, string chatId, long senderId, bool owner, CancellationToken token)
+        string argument, string chatId, long senderId, bool owner, long? messageId,
+        CancellationToken token)
     {
         var arg = argument.Trim().ToLowerInvariant();
         _exec.TryGetValue(senderId, out var session);
@@ -360,6 +416,8 @@ public sealed class TelegramBot : IDisposable
             Deadline = DateTime.UtcNow.AddSeconds(ExecTtlSeconds),
             ChatId = chatId,
         };
+        if (messageId is > 0)
+            fresh.MessageIds.Add(messageId.Value);
         _exec[senderId] = fresh;
         var text = level == "admin"
             ? "<b>Admin exec session</b>\nSend the <b>admin</b> exec password. Commands run " +
@@ -414,7 +472,7 @@ public sealed class TelegramBot : IDisposable
                     }
                     action = "open";
                 }
-                await ExecRunAsync(action == "openadmin" ? "admin" : "", chatId, senderId, owner, token)
+                await ExecRunAsync(action == "openadmin" ? "admin" : "", chatId, senderId, owner, null, token)
                     .ConfigureAwait(false);
                 break;
         }

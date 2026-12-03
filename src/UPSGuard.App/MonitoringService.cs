@@ -485,6 +485,20 @@ public sealed class MonitoringService : IBotHost, IDisposable
         }
     }
 
+    /// <summary>Device labels in the same order as /audio numbers them.</summary>
+    public IReadOnlyList<string> AudioDeviceLabels()
+    {
+        try
+        {
+            return _audio.Snapshot().Select(device => device.Label).ToList();
+        }
+        catch (Exception ex)
+        {
+            _log.Warn($"Could not read playback device names: {ex.Message}");
+            return Array.Empty<string>();
+        }
+    }
+
     public string AudioSwitch(string token)
     {
         var arg = (token ?? "").Trim();
@@ -553,8 +567,7 @@ public sealed class MonitoringService : IBotHost, IDisposable
             lines.Add("No active playback devices found.");
         }
         lines.Add("");
-        lines.Add("Send <code>/audio N</code> to switch, or <code>/audio local</code> / " +
-                  "<code>/audio stream</code>.");
+        lines.Add("Tap a device below to switch, or use <b>Local speaker</b> / <b>Steam stream</b>.");
         return string.Join("\n", lines);
     }
 
@@ -699,15 +712,21 @@ public sealed class MonitoringService : IBotHost, IDisposable
 
     // -- alert preview ------------------------------------------------------- #
 
-    public string ShowTestAlert(int seconds)
+    public bool ShowTestAlert(int seconds)
     {
         seconds = Math.Clamp(seconds, 3, 120);
+        var handler = TestAlertRequested;
+        if (handler is null || System.Windows.Application.Current is null)
+        {
+            _log.Warn("Test alert requested, but no desktop session is available to show it");
+            return false;
+        }
         var request = new TestAlertRequest(seconds,
             "Test: mains power lost",
             "This is how an outage alert will look.\nPress Cancel to abort the countdown.");
-        TestAlertRequested?.Invoke(this, request);
+        handler(this, request);
         _log.Info($"Test alert shown for {seconds}s");
-        return "";
+        return true;
     }
 
     /// <summary>Show the local preview and hide it when the timer runs out.</summary>

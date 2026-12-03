@@ -26,8 +26,11 @@ public static class Permissions
         {
             ["status"] = "view",
             ["plugs"] = "view",
+            ["sensors"] = "view",
             ["last"] = "view",
             ["menu"] = "view",
+            ["start"] = "view",
+            ["whoami"] = "view",
             ["help"] = "view",
             ["alert"] = "alert",
             ["dnd"] = "alarm",

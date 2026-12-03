@@ -261,6 +261,20 @@ public partial class App : System.Windows.Application
             File.Delete(AppPaths.ExitFile);
 
         _service = new MonitoringService(config, Logger);
+        _service.TestAlertRequested += (_, request) =>
+        {
+            _ = Dispatcher.BeginInvoke(() =>
+            {
+                AlertWindow.Show(
+                    DateTimeOffset.Now.AddSeconds(request.Seconds),
+                    request.Title,
+                    request.Message,
+                    () => _service.RequestCancel("cancelled on screen"));
+                _ = Task.Delay(TimeSpan.FromSeconds(request.Seconds + 1.5))
+                    .ContinueWith(_ => AlertWindow.HideOverlay(), TaskScheduler.Default);
+            });
+        };
+
         _tray = new TrayIcon(_service, Logger);
         _tray.OpenRequested += (_, _) => ShowWindow();
         _tray.SettingsRequested += (_, _) => ShowSettings();

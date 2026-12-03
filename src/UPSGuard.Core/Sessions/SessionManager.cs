@@ -86,7 +86,17 @@ public sealed class SessionManager
             return "";
         try
         {
-            return bytes <= 1 ? "" : Marshal.PtrToStringUni(buffer) ?? "";
+            if (bytes <= 2) // Unicode strings need at least 2 bytes for null terminator
+                return "";
+            // WTSQuerySessionInformation returns a null-terminated Unicode string,
+            // but the length includes the terminator. Use the byte count directly
+            // to avoid reading past the end or getting garbage.
+            var len = bytes / 2 - 1; // chars, excluding null
+            if (len <= 0)
+                return "";
+            var chars = new char[len];
+            Marshal.Copy(buffer, chars, 0, len);
+            return new string(chars);
         }
         finally
         {
@@ -137,11 +147,14 @@ public sealed class SessionManager
         public WTS_CONNECTSTATE_CLASS State;
     }
 
-    [DllImport("wtsapi32.dll", SetLastError = true)]
+    // CharSet.Unicode is essential: without it these imports bind to the ANSI
+    // entry points while the structs hold UTF-16 pointers, which garbles names
+    // into random CJK characters.
+    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool WTSEnumerateSessions(
         IntPtr server, int reserved, int version, out IntPtr sessions, out int count);
 
-    [DllImport("wtsapi32.dll", SetLastError = true)]
+    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool WTSQuerySessionInformation(
         IntPtr server, int sessionId, WTS_INFO_CLASS info, out IntPtr buffer, out int bytes);
 
