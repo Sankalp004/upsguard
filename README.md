@@ -1,16 +1,71 @@
 # UPSGuard
 
+[![Build and release](https://github.com/Sankalp004/upsguard/actions/workflows/build.yml/badge.svg)](https://github.com/Sankalp004/upsguard/actions/workflows/build.yml)
+
 UPSGuard watches a mains-powered device on your network - a smart plug, router,
 NAS, or anything else that loses power with the room - and powers the PC down
 safely when the power fails. If the sensor stops answering, the PC is probably
 running on a UPS battery: you get a loud on-screen warning and a configurable
-countdown, and can cancel from the PC or from Telegram.
+countdown, and you can cancel from the PC or from Telegram.
 
-This branch (`csharp-port`) is the **fully native C# / .NET 8
-implementation** with a WPF window, a tray icon and no PowerShell, Python or
-helper scripts at runtime. It ships as version **1.3.0**. The previous
-Python/tkinter implementation is kept on the `python` branch (tag `v1.2.3`);
-`main` only carries the project README.
+This is the **fully native C# / .NET 8 implementation** (version **1.3.0**): a
+WPF window, a tray icon and no PowerShell, Python or helper scripts at runtime.
+The previous Python/tkinter build is preserved on the `python` branch (tag
+`v1.2.3`).
+
+- [Download and install](#download-and-install)
+- [Quick start](#quick-start)
+- [Features](#features)
+- [Requirements](#requirements)
+- [Install](#install)
+- [Setup after install](#setup-after-install)
+- [Telegram setup](#telegram-setup)
+- [Using the bot](#using-the-bot)
+- [Command line](#command-line)
+- [Configuration reference](#configuration-reference)
+- [Data and files](#data-and-files)
+- [CI and releases](#ci-and-releases)
+- [Build from source](#build-from-source)
+- [Troubleshooting](#troubleshooting)
+- [Security notes](#security-notes)
+- [Layout](#layout)
+- [Contributing](#contributing)
+- [License](#license)
+
+## Download and install
+
+Grab the latest build from the
+[releases page](https://github.com/Sankalp004/upsguard/releases/latest):
+
+| File | Use it when |
+| --- | --- |
+| `UPSGuard-Setup-1.3.0.exe` | Normal install: per-user, Start-menu entry, optional autostart and pre-sign-in monitoring, uninstaller. |
+| `UPSGuard-1.3.0-win-x64.zip` | Portable use: extract anywhere and run `UPSGuard.exe`. Nothing is registered until you enable it in the app. |
+
+The published build is **self-contained** - the target PC does not need .NET
+installed. Windows 10/11 x64 only.
+
+The binaries are not code-signed, so Windows SmartScreen may show "Windows
+protected your PC" on first launch. Choose **More info → Run anyway**. Check the
+SHA-256 of the file against `SHA256SUMS.txt` in the release assets if you want to
+verify the download.
+
+## Quick start
+
+1. Install (or extract the portable ZIP) and start UPSGuard.
+2. On first run the **Settings** window opens. On **Sensors**, type a name and
+   the sensor's IP address, or run `UPSGuard.exe --discover` to scan for it.
+3. Press **Detect MAC** so the app can follow the device if DHCP moves it.
+4. Set the shutdown action, delay and (optionally) quiet hours on **Shutdown**
+   and **Alerts**, then **Save**.
+5. Press **Test alert** to see the real full-screen warning, and **Test
+   notification** to check Telegram/ntfy/webhook/email.
+6. Optional but recommended: enable **Watch before sign-in** on **General** so
+   an outage at the login screen still counts. This raises one UAC prompt.
+
+The tray icon then sits quietly in the notification area. Right-click it for
+status, the DND menu, a manual sensor check, the config file, the log, Settings,
+autostart and Exit.
 
 ## Features
 
@@ -48,40 +103,29 @@ Python/tkinter implementation is kept on the `python` branch (tag `v1.2.3`);
 - **Clean uninstall** - the uninstaller stops every process, removes both
   SYSTEM tasks, the Run key, shortcuts and the data folder.
 
+Windows Registry, WMI and Task Scheduler are touched only for the features above
+(autostart, audio device names, scheduled tasks). No telemetry is collected and
+nothing is sent anywhere except the alert channels you configure.
+
 ## Requirements
 
+**To run**
+
 - Windows 10 or 11, x64.
-- The published build is **self-contained**: no .NET runtime install is
-  required on the target PC.
-- Building needs the .NET 8 SDK (or newer) and, for the installer, Inno Setup 6.3
-  or newer.
+- A sensor on the same network - anything with a stable IP/MAC that loses mains
+  power with the room.
+- Optional: a Telegram bot, ntfy topic, webhook or SMTP account for remote
+  alerts and control.
 
-## Build
+**To build**
 
-```powershell
-dotnet build
-dotnet test
-```
-
-Tests cover config compatibility, detection transitions, permissions,
-quiet hours, command routing, exit markers, task XML and audio enumeration.
-
-Make the installer payload and compile the installer:
-
-```powershell
-dotnet publish src\UPSGuard.App\UPSGuard.App.csproj -c Release -r win-x64 `
-  --self-contained true -p:PublishSingleFile=false -p:PublishReadyToRun=false `
-  -o dist\UPSGuard
-
-& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
-```
-
-`dist\UPSGuard-Setup-1.3.0.exe` is the result. Delete `dist\UPSGuard` before
-publishing if it already contains a payload, so stale files cannot be bundled.
+- Windows 10/11 x64.
+- .NET 8 SDK (the .NET 10 SDK also builds this project).
+- Inno Setup 6.3+ only if you want to compile the installer.
 
 ## Install
 
-Run the installer. It is **per-user** and installs to
+Run `UPSGuard-Setup-1.3.0.exe`. It is **per-user** and installs to
 `%LOCALAPPDATA%\Programs\UPSGuard`; no administrator prompt is needed for the
 program itself. It offers:
 
@@ -91,11 +135,37 @@ program itself. It offers:
   and `UPSGuard-Watchdog`; this step raises its own UAC prompt.
 - an optional desktop shortcut.
 
-Upgrading from the Python 1.2.x build is supported in place: the installer
-reuses the same application id, removes the old `_internal` folder and helper
-scripts, and replaces the old scheduled tasks. If you prefer a clean slate,
-uninstall the Python build first - note that the uninstaller removes
-`%LOCALAPPDATA%\UPSGuard`, so back up `config.json` if you want to keep it.
+### What the installer changes
+
+| Change | Where | Removed by |
+| --- | --- | --- |
+| Program files | `%LOCALAPPDATA%\Programs\UPSGuard` | Inno uninstall |
+| User data: config, logs, runtime state | `%LOCALAPPDATA%\UPSGuard` | Inno uninstall and `--uninstall-cleanup` |
+| Run-key value `UPSGuard` | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | `uninsdeletevalue` and `--uninstall-cleanup` |
+| `UPSGuard-Boot` task (SYSTEM, startup + every 5 min) | Task Scheduler root | `--uninstall-cleanup` (self-elevates) |
+| `UPSGuard-Watchdog` task (SYSTEM, every 5 min) | Task Scheduler root | `--uninstall-cleanup` (self-elevates) |
+| Legacy `UPSGuard-StreamFix` / `UPSGuard-AutoStart` tasks | Task Scheduler root | `--install-boot` / `--uninstall-cleanup` |
+| Start-menu and desktop shortcuts, uninstall entry | Start menu / desktop / registry | Inno uninstall |
+
+No services, drivers, firewall rules, machine-wide registry keys or helper
+scripts are installed.
+
+### Portable use
+
+Extract the ZIP and run `UPSGuard.exe`. Settings still live in
+`%LOCALAPPDATA%\UPSGuard`. Use `--data DIR` (or the `UPSGUARD_DATA` environment
+variable) to keep everything beside the exe instead. Autostart and the
+pre-sign-in tasks are opt-in from the app; nothing is written outside the data
+folder until you enable them.
+
+### Upgrading
+
+Run the newer installer over the old one. The AppId is stable, so the program
+files are replaced in place while `config.json`, logs and runtime state are
+kept. The Python 1.2.x build is detected and must be uninstalled first - back up
+`%LOCALAPPDATA%\UPSGuard\config.json` if you want to keep its settings.
+
+### Uninstall
 
 Uninstall from *Settings → Apps*. It runs `UPSGuard.exe --uninstall-cleanup`,
 which self-elevates to delete the SYSTEM tasks, then removes the Run key, user
@@ -106,53 +176,28 @@ removed but the SYSTEM tasks can remain; delete them with an elevated
 ## Setup after install
 
 1. Open **Settings** from the tray (or run `UPSGuard.exe --settings`).
-2. On the **Sensors** tab, enter a name, the sensor's address, or let discovery
-   find it. The app learns the device's MAC and can follow it if the router
-   hands out a new IP:
+2. On the **Sensors** tab, enter a name and the sensor's address, or let
+   discovery find it:
 
    ```powershell
    UPSGuard.exe --discover
    UPSGuard.exe --check
    ```
 
+   Press **Detect MAC** after entering the address. UPSGuard then follows the
+   device's hardware address, so a router that hands out a new DHCP lease does
+   not look like an outage. Add more sensors as a comma-separated list; the
+   group is up while any sensor answers.
 3. On **Alerts**, enter the Telegram bot token and chat id (see
-   [Telegram setup](#telegram-setup)). Send any message to the bot first; then
-   `UPSGuard.exe --telegram-id` prints the chat ids it has seen. `owner_id`
-   defaults to `chat_id` when empty.
+   [Telegram setup](#telegram-setup)). `owner_id` defaults to `chat_id` when
+   empty.
 4. Choose the shutdown action, delay and DND schedule on **Shutdown** and
    **Alerts**, and enable the boot monitor on **General** if you want coverage
    at the sign-in screen.
-5. Test both paths: **Show test alert** and **Send test notification**.
+5. Test both paths: **Test alert** and **Test notification**.
 
 Config changes are reloaded every five seconds. Telegram credential changes
 need a restart because the bot loop owns the connection.
-
-## Command line
-
-| Flag | What it does |
-| --- | --- |
-| `--tray` | Start hidden in the notification area |
-| `--settings` | Open the settings window |
-| `--check` | Probe the sensors once and exit |
-| `--discover` | Scan the local /24 network(s) for candidate sensors |
-| `--status` | Print `runtime/state.json` and the countdown |
-| `--cancel` | Abort a pending countdown |
-| `--enable` / `--disable` | Turn monitoring on or off until changed |
-| `--timer on` / `--timer off` | Enable or disable automatic shutdown |
-| `--delay TIME` | Set the shutdown delay (`10m`, `90s`, `600`) |
-| `--test-alert [SECONDS]` | Preview the full-screen warning |
-| `--test-notify` | Send a test alert to configured channels |
-| `--telegram-id` | List chat ids that have messaged the bot |
-| `--enable-autosave` | Turn on auto-save in installed VS Code-family editors |
-| `--simulate-outage` | Run the outage flow with a fake plug (dry run) |
-| `--simulate-outage --really-shut-down` | Same, but allow the power action |
-| `--config PATH` | Use another `config.json` |
-| `--data DIR` | Use another data folder |
-| `--install-boot` / `--remove-boot` | Install/remove the SYSTEM tasks (UAC) |
-| `--uninstall-cleanup` | Used by the uninstaller |
-
-`--simulate-outage` shortens the poll interval, confirm window and countdown so
-the whole flow can be watched in under a minute.
 
 ## Telegram setup
 
@@ -183,7 +228,9 @@ your `@username`).
    ```
 
    It prints every id that has messaged the bot recently. Copy the one that is
-   yours.
+   yours. This command reads pending Telegram updates, so stop the tray app
+   first if the bot is already running, and message the bot again if the list is
+   empty.
 3. If the bot is already configured, you can instead tap
    **Menu → People → My Telegram id**, or send `/whoami`.
 
@@ -224,12 +271,14 @@ read, and wipes the whole conversation when the session closes.
 
 ### 5. Test it
 
-- On the PC: tray menu → **Send test message**.
+- On the PC: tray menu → **Send test message to phone**.
 - In Telegram: **Menu → Help → Test alert** shows the real full-screen warning
-  on the PC for a few seconds and confirms whether it was displayed.
+  on the PC for a few seconds and confirms whether it was displayed. The alert
+  only appears on a signed-in desktop; a session-0 boot monitor reports that it
+  cannot show one.
 - Try **Menu → Status** and **Menu → Sensors**.
 
-### Using the bot
+## Using the bot
 
 Everything is a button. **Menu** shows categories; every screen has **Back**
 and **Menu**, and button presses edit the same message instead of filling the
@@ -243,6 +292,7 @@ Shell | People
 Power | Help
 ```
 
+- **Status** - current state, sensor group, last exit, countdown and version.
 - **Outage** - timer on/off, shutdown delay, stop/resume watching.
 - **Sensors** - tap a sensor for its address, MAC and state; rename it or check
   all sensors now.
@@ -277,6 +327,117 @@ Power actions and RDP/stream repairs use inline buttons and require a second
 confirmation. Nothing powers off or restarts without that consent. Telegram
 alerts are never suppressed by DND - DND silences only the PC's own alarm.
 
+## Command line
+
+Run `UPSGuard.exe` with no arguments to start the tray app, or use these
+switches. The exe is a GUI binary, so it attaches to the calling terminal when
+it has console output.
+
+| Flag | What it does |
+| --- | --- |
+| `--tray` | Start hidden in the notification area |
+| `--settings` | Open the settings window (asks the running instance) |
+| `--check` | Probe the sensors once and exit |
+| `--discover` | Scan the local /24 network(s) for candidate sensors |
+| `--status` | Print `runtime/state.json` and the countdown |
+| `--cancel` | Abort a pending countdown |
+| `--enable` / `--disable` | Turn monitoring on or off until changed |
+| `--timer on` / `--timer off` | Enable or disable automatic shutdown |
+| `--delay TIME` | Set the shutdown delay (`10m`, `90s`, `600`) |
+| `--test-alert [SECONDS]` | Preview the full-screen warning |
+| `--test-notify` | Send a test alert to configured channels |
+| `--telegram-id` | List chat ids that have messaged the bot |
+| `--enable-autosave` | Turn on auto-save in installed VS Code-family editors |
+| `--simulate-outage` | Run the outage flow with a fake plug (dry run) |
+| `--simulate-outage --really-shut-down` | Same, but allow the power action |
+| `--config PATH` | Use another `config.json` |
+| `--data DIR` | Use another data folder |
+| `--install-boot` / `--remove-boot` | Install/remove the SYSTEM tasks (UAC) |
+| `--uninstall-cleanup` | Used by the uninstaller |
+| `--boot`, `--boot-check`, `--watchdog` | Internal: pre-sign-in monitor, startup check and liveness watchdog used by the scheduled tasks |
+
+`--simulate-outage` shortens the poll interval, confirm window and countdown so
+the whole flow can be watched in under a minute.
+
+## Configuration reference
+
+`config.json` keeps the Python build's schema, so an existing file keeps
+working. Unknown keys are preserved when the app saves it. Edit it with the
+Settings window, the tray's **Open config file**, or `--config PATH`.
+
+### `plug`
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `host` | `""` | Primary sensor address (IP or hostname) |
+| `extra_hosts` | `[]` | Additional sensors in the same group |
+| `labels` | `{}` | Per-host display names |
+| `macs` | `{}` | Per-host MAC addresses |
+| `ports` | `[80, 443]` | TCP ports that count as "answering" |
+| `mac` | `null` | Learned MAC of the primary sensor |
+| `track_by_mac` | `true` | Follow the sensor when DHCP changes its IP |
+| `ping_enabled` | `true` | Also send ICMP pings |
+| `timeout_seconds` | `1.5` | Per-probe timeout |
+
+The group is reachable while **at least one** sensor answers.
+
+### `detection`
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `poll_interval_seconds` | `10` | Time between checks |
+| `failure_threshold` | `3` | Consecutive failed checks before an outage is declared |
+| `confirm_recheck_seconds` | `8` | Extra confirmation recheck after the threshold |
+| `reference_hosts` | `[]` | Hosts used to tell "sensor down" from "whole LAN down" |
+| `network_down_policy` | `shutdown` | `shutdown`, `alert` or `ignore` when the LAN itself looks down |
+| `lan_down_grace_seconds` | `120` | How long a LAN-wide failure is tolerated |
+| `cancel_snooze_seconds` | `300` | Quiet period after a cancelled countdown |
+| `partial_alert_seconds` | `600` | Delay before a partial-outage notice |
+
+### `shutdown`
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `mode` | `shutdown` | `shutdown`, `restart`, `sleep` or `hibernate` |
+| `delay_seconds` | `600` | Countdown before the power action |
+| `final_grace_seconds` | `30` | Extra grace before the action runs |
+| `cancel_on_restore` | `true` | Cancel when the sensor comes back |
+| `force` | `false` | Force-close applications |
+| `comment` | built-in | Message shown to Windows |
+| `pre_shutdown_commands` | `[]` | One command per line, run before power-off |
+
+### `notify`
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `true` | Master switch for local + remote alerts |
+| `beep_seconds` | `5` | Local beep length |
+| `repeat_every_seconds` | `180` | Reminder interval (`0` = never) |
+| `desktop_overlay` | `true` | Show the full-screen warning |
+| `announce_startup` | `true` | Telegram message when UPSGuard starts |
+| `announce_shutdown` | `true` | Message just before power-off |
+| `announce_session_end` | `true` | Report Windows shutdowns, restarts and logoffs |
+| `timeout_seconds` | `8` | Per-channel HTTP timeout |
+| `retries` | `3` | Delivery retries per alert |
+| `readonly` | `false` | Reject remote control, alerts only |
+| `dnd.enabled` | `false` | Enable scheduled quiet hours |
+| `dnd.start` / `dnd.end` | `22:00` / `07:00` | Quiet window (`HH:MM`) |
+| `dnd.days` | `[]` | Days the window applies to (`0` = Monday) |
+| `dnd.mode` | `silent` | `silent` or `quiet` (fully quiet) |
+| `dnd.keep_critical` | `false` | Still beep on a real outage during DND |
+| `channels.telegram` | - | `enabled`, `bot_token`, `chat_id`, `owner_id`, `exec_password`, `exec_admin_password`, `users`, `names`, `allowed_users`, `admins`, `allow_cancel` |
+| `channels.ntfy` | - | `enabled`, `server`, `topic`, `priority` |
+| `channels.webhook` | - | `enabled`, `url`, `format` (`discord`, `slack`, `generic`) |
+| `channels.email` | - | `enabled`, `host`, `port`, `starttls`, `ssl`, `username`, `password`, `from`, `to` |
+
+### Other keys
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `logging.level` | `INFO` | `DEBUG`, `INFO`, `WARN` or `ERROR` |
+| `logging.dir` | `logs` | Log folder, relative to the data folder |
+| `dry_run` | `false` | Detect and alert but never power off |
+
 ## Data and files
 
 Everything lives under `%LOCALAPPDATA%\UPSGuard` (or `UPSGUARD_DATA` when set):
@@ -285,31 +446,138 @@ Everything lives under `%LOCALAPPDATA%\UPSGuard` (or `UPSGUARD_DATA` when set):
 | --- | --- |
 | `config.json` | Settings, compatible with the Python build's schema |
 | `logs\upsguard.log` | Rolling application log |
+| `logs\boot.log` | Pre-sign-in monitor log |
+| `logs\watchdog.log` | Watchdog restarts |
 | `runtime\state.json` | Last state for `--status` |
 | `runtime\last-exit.json` | How the previous run ended |
 | `runtime\boot-monitor.json` | Boot-monitor PID/ownership |
 | `runtime\tray-app.json` | Tray PID/ownership |
 | `runtime\outbox.jsonl` | Alerts waiting to be retried |
+| `runtime\quiet.json` | Current DND mute state |
 | `runtime\*.request`, `*.paused`, `timer.off` | Cross-process controls |
 | `runtime\last-version.txt` | Last version that announced its changelog |
 
-`config.json` is seeded from the copy next to the exe on first run. Unknown
-keys are preserved when the app saves it.
+`config.json` is seeded from the copy next to the exe on first run. The app
+writes config atomically and keeps timestamped `.bak-*` copies before
+rewriting.
 
-## What the installer changes (and uninstall removes)
+## CI and releases
 
-| Change | Where | Removed by |
-| --- | --- | --- |
-| Program files | `%LOCALAPPDATA%\Programs\UPSGuard` | Inno uninstall |
-| User data: config, logs, runtime state | `%LOCALAPPDATA%\UPSGuard` | Inno uninstall and `--uninstall-cleanup` |
-| Run-key value `UPSGuard` | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | `uninsdeletevalue` and `--uninstall-cleanup` |
-| `UPSGuard-Boot` task (SYSTEM, startup + every 5 min) | Task Scheduler root | `--uninstall-cleanup` (self-elevates) |
-| `UPSGuard-Watchdog` task (SYSTEM, every 5 min) | Task Scheduler root | `--uninstall-cleanup` (self-elevates) |
-| Legacy `UPSGuard-StreamFix` / `UPSGuard-AutoStart` tasks | Task Scheduler root | `--install-boot` / `--uninstall-cleanup` |
-| Start-menu and desktop shortcuts, uninstall entry | Start menu / desktop / registry | Inno uninstall |
+`.github/workflows/build.yml` builds and tests every push to `main` and every
+pull request. On `main` it also publishes:
 
-No services, drivers, firewall rules, machine-wide registry keys or helper
-scripts are installed.
+- `UPSGuard-<version>-win-x64.zip` - the self-contained portable build.
+- `UPSGuard-Setup-<version>.exe` - the Inno Setup installer.
+
+Both are attached to the workflow run in the **Actions** tab. Push a tag such as
+`v1.3.0` and the same workflow creates a GitHub Release with those two files and
+generated notes. The workflow refuses a tag whose version does not match
+`AppPaths.AppVersion`.
+
+To cut a release:
+
+1. Bump `AppVersion` in `src/UPSGuard.Core/AppPaths.cs` and `#define AppVersion`
+   in `installer.iss`.
+2. Add a matching entry to `src/UPSGuard.Core/Lifecycle/Changelog.cs` - it is
+   sent to Telegram once when the running version changes.
+3. Run `dotnet test`, commit, and push to `main`.
+4. Tag and push:
+
+   ```powershell
+   git tag v1.3.0
+   git push origin v1.3.0
+   ```
+
+## Build from source
+
+```powershell
+git clone https://github.com/Sankalp004/upsguard.git
+cd upsguard
+dotnet build
+dotnet test
+```
+
+Tests cover config compatibility, detection transitions, permissions, quiet
+hours, command routing, exec-session privacy, exit markers, task XML and audio
+enumeration.
+
+Make the installer payload and compile the installer:
+
+```powershell
+dotnet publish src\UPSGuard.App\UPSGuard.App.csproj -c Release -r win-x64 `
+  --self-contained true -p:PublishSingleFile=false -p:PublishReadyToRun=false `
+  -o dist\UPSGuard
+
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
+```
+
+`dist\UPSGuard-Setup-1.3.0.exe` is the result. Delete `dist\UPSGuard` before
+publishing if it already contains a payload, so stale files cannot be bundled.
+
+## Troubleshooting
+
+Start with the log: `%LOCALAPPDATA%\UPSGuard\logs\upsguard.log`. The tray's
+**Live log** window and **Open log folder** open it directly.
+
+**The bot does not answer.** Check that Telegram is enabled, the bot token and
+chat id are correct, and the log says `Telegram command loop started`. Only one
+copy may poll a token: a second launch of the same install only shows the
+existing window. Token changes need a restart. If `--telegram-id` prints
+nothing, send the bot a message first and run it again (stop the tray first so
+it does not consume the update).
+
+**The test alert does not appear.** The overlay is shown on the signed-in
+desktop only. The SYSTEM boot monitor in session 0 has no desktop; the bot now
+reports that instead of claiming success. Test from the tray, or from Telegram
+while signed in and unlocked.
+
+**A sensor reports an outage although the network is fine.** Run
+`UPSGuard.exe --check`. ICMP may be blocked, so make sure port 80/443 is open on
+the device, or raise `timeout_seconds`. A device on another VLAN or guest
+network will not answer. If the IP changed, press **Detect MAC** once; after
+that, `track_by_mac` follows the hardware address.
+
+**Pre-sign-in monitoring is not active.** Open Task Scheduler as administrator
+and look for `UPSGuard-Boot` and `UPSGuard-Watchdog`. Re-register them with an
+elevated `UPSGuard.exe --install-boot`, and check `logs\boot.log`.
+
+**The countdown will not cancel.** Use the overlay's **Cancel** button, the
+tray's **Cancel pending shutdown**, `UPSGuard.exe --cancel`, or the Telegram
+**Cancel** button. A cancel starts a five-minute snooze
+(`cancel_snooze_seconds`) before a new countdown can begin.
+
+**Audio switching does nothing.** List the devices with `/audio` or the **Audio**
+screen; numbering follows the current device list and changes when devices are
+plugged in. Refresh and tap the device again.
+
+**Session names are garbled.** Fixed in 1.3.0 (the WTS calls now use Unicode).
+Update to the latest release.
+
+**Nothing powers off.** Check `dry_run`, the timer toggle, and
+`cancel_on_restore` if the sensor came back. DND never blocks the shutdown, only
+the local alarm.
+
+**I declined the UAC prompt.** Autostart and the app still work; the two SYSTEM
+tasks are missing. Re-run the installer, tick the boot-monitor task, or run an
+elevated `UPSGuard.exe --install-boot`.
+
+## Security notes
+
+- The bot token, exec passwords and SMTP password are stored in the per-user
+  `config.json` under `%LOCALAPPDATA%`, not in the registry or a machine-wide
+  file. The Settings window hides every secret behind **Show**.
+- Alert text is plain text: markup is stripped before delivery.
+- The settings window and Telegram **People** page are owner-only; other people
+  see only the rights the owner granted. `allowed_users` are view-only.
+- `/run` asks for the exec password in chat, deletes the password message as
+  soon as it is read, and wipes the session's prompts, commands and replies when
+  it closes or expires. Choose a unique, long password.
+- Shutdown and restart always require an explicit confirmation from Telegram
+  and honour the countdown's Cancel button and the `cancel.request` file.
+- DND affects only the local alarm. Critical remote alerts are still sent,
+  unless `keep_critical` is turned off.
+- Pre-shutdown commands and `/run` execute with the signed-in user's rights.
+  Only add commands and passwords you trust.
 
 ## Layout
 
@@ -318,6 +586,7 @@ src/UPSGuard.Core    config, probing, detection, power, audio, sessions,
                      Telegram, notifications, boot/tasks, CLI
 src/UPSGuard.App     WPF window, tray icon, settings, alert overlay, wiring
 tests/UPSGuard.Tests xunit tests
+.github/workflows    build, test, package and release pipeline
 installer.iss        Inno Setup script
 ```
 
@@ -325,17 +594,19 @@ The runtime is split so the core can be tested without a desktop session:
 `UPSGuard.Core` targets `net8.0`, `UPSGuard.App` targets `net8.0-windows` with
 WPF and the tray icon.
 
-## Security notes
+## Contributing
 
-- The bot token and SMTP password are stored in the per-user `config.json`
-  (`%LOCALAPPDATA%`), not in the registry or a machine-wide file.
-- Alert text is plain text: markup is stripped before delivery.
-- The settings window and Telegram `/users` are owner-only; other users see
-  only the rights the owner granted.
-- Shutdown and restart always require an explicit confirmation from Telegram
-  and honour the countdown's Cancel button and the `cancel.request` file.
-- DND affects only the local alarm. Critical remote alerts are still sent,
-  unless `keep_critical` is turned off.
+Issues and pull requests are welcome.
+
+- Keep the runtime native: no PowerShell, Python or helper executables. Win32
+  and COM only (plus user-configured pre-shutdown commands and `/run`, which are
+  the user's own).
+- `dotnet build` and `dotnet test` must pass; the suite is the safety net for
+  the detection state machine and the bot screens.
+- Match the existing style, keep public behaviour documented here, and add a
+  changelog entry for user-visible changes.
+- Do not commit `config.json`, logs, `dist/` or tokens. `.gitignore` already
+  covers them.
 
 ## License
 
