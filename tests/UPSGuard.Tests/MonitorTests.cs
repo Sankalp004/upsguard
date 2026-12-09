@@ -139,7 +139,7 @@ public class MonitorTests
     }
 
     [Fact]
-    public async Task A_sensor_that_moved_to_a_new_ip_is_followed_by_mac()
+    public async Task The_old_address_is_dropped_after_the_mac_is_found_elsewhere()
     {
         var (monitor, probe) = Build(
             threshold: 1,
@@ -149,16 +149,46 @@ public class MonitorTests
                 config.Plug.TrackByMac = true;
             },
             locateByMac: (_, _) => Task.FromResult<string?>("10.0.0.9"));
-        var outages = 0;
-        monitor.OutageDetected += (_, _) => outages++;
 
-        // The old address is gone, but the MAC now answers at 10.0.0.9.
+        // Only the moved address answers; the stale configured IP stays down.
         probe.ReachableHost = "10.0.0.9";
         await monitor.PollOnceAsync(CancellationToken.None);
 
-        Assert.Equal(0, outages);
+        var group = monitor.Snapshot.LastGroup!;
+        Assert.Single(group.Results);
+        Assert.Equal("10.0.0.9", group.Results[0].Host);
+        Assert.DoesNotContain(group.Results, result => result.Host == "10.0.0.2");
+    }
+
+    [Fact]
+    public async Task Choosing_a_new_sensor_clears_the_address_learned_for_the_old_one()
+    {
+        var (monitor, probe) = Build(
+            threshold: 1,
+            configure: config =>
+            {
+                config.Plug.Mac = "d4:d6:df:bf:45:6b";
+                config.Plug.TrackByMac = true;
+            },
+            locateByMac: (_, _) => Task.FromResult<string?>("10.0.0.9"));
+
+        probe.ReachableHost = "10.0.0.9";
+        await monitor.PollOnceAsync(CancellationToken.None);
+        Assert.Equal("10.0.0.9", monitor.Snapshot.LastGroup!.Results[0].Host);
+
+        // The user picks another device in the radar: host/MAC both change.
+        var config = new AppConfig();
+        config.Plug.Host = "10.0.0.20";
+        config.Plug.Mac = "60:15:6f:28:36:3f";
+        config.Plug.TrackByMac = true;
+        config.Detection.FailureThreshold = 1;
+        config.Detection.ConfirmRecheckSeconds = 0;
+        monitor.UpdateConfig(config);
+
+        probe.ReachableHost = "10.0.0.20";
+        await monitor.PollOnceAsync(CancellationToken.None);
+
+        Assert.Equal("10.0.0.20", monitor.Snapshot.LastGroup!.Results[0].Host);
         Assert.Equal(MonitorState.Online, monitor.Snapshot.State);
-        Assert.Contains(monitor.Snapshot.LastGroup!.Results,
-            result => result.Host == "10.0.0.9" && result.Reachable);
     }
 }

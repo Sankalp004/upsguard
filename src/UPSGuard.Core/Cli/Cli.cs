@@ -78,6 +78,40 @@ public static class Cli
         return 0;
     }
 
+    /// <summary>The network radar without the window: ping sweep, ARP, port and DNS names.</summary>
+    public static async Task<int> ScanAsync(AppConfig config)
+    {
+        PrepareConsole();
+        var locals = ProbeClient.LocalIPv4Addresses();
+        Console.WriteLine($"Local IPv4: {(locals.Count == 0 ? "none found" : string.Join(", ", locals))}");
+        if (locals.Count == 0)
+            return 1;
+
+        IReadOnlyList<int> ports = config.Plug.Ports.Count > 0
+            ? config.Plug.Ports
+            : new[] { 80, 443 };
+        Console.WriteLine("Scanning the local /24 network(s) ...");
+        var devices = await LanScanner.ScanAsync(ports).ConfigureAwait(false);
+        if (devices.Count == 0)
+        {
+            Console.WriteLine("No device answered. Check that this PC and the sensor share a network.");
+            return 1;
+        }
+
+        Console.WriteLine($"\n{devices.Count} device(s):\n");
+        Console.WriteLine($"{"IP",-16} {"DNS NAME",-20} {"MAC",-18} {"PORTS",-8} WHAT IT SAYS");
+        foreach (var device in devices)
+            Console.WriteLine(
+                $"{device.Host,-16} {device.DnsName ?? "-",-20} " +
+                $"{device.Mac ?? "-",-18} " +
+                $"{(device.OpenPorts.Count == 0 ? "-" : string.Join(",", device.OpenPorts)),-8} " +
+                $"{(device.Identity.Length == 0 ? "-" : device.Identity)}");
+
+        Console.WriteLine("\nPick the sensor that goes dark when the mains fails, then use " +
+                          "Settings > Sensors > Scan network in the app to track it.");
+        return 0;
+    }
+
     public static int Status()
     {
         PrepareConsole();

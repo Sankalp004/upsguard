@@ -17,6 +17,7 @@ public sealed class Dispatcher
     private readonly int _retries;
     private readonly TimeSpan _timeout;
     private readonly object _spoolLock = new();
+    private readonly SemaphoreSlim _flushGate = new(1, 1);
 
     public Dispatcher(NotifyConfig notify, TelegramClient? telegram, Log log)
     {
@@ -148,74 +149,90 @@ public sealed class Dispatcher
         }
     }
 
-    /// <summary>Send anything left in the outbox, prefixed so the delay is obvious.</summary>
+    /// <summary>
+    /// Send anything left in the outbox, prefixed so the delay is obvious. A
+    /// one-at-a-time gate keeps the startup flush, the retry timer and a manual
+    /// flush from sending the same entry twice.
+    /// </summary>
     public async Task<int> FlushSpoolAsync(CancellationToken token = default)
     {
         if (_channels.Count == 0 || !File.Exists(AppPaths.OutboxFile))
             return 0;
 
-        List<string> lines;
-        lock (_spoolLock)
+        await _flushGate.WaitAsync(token).ConfigureAwait(false);
+        try
         {
-            try
-            {
-                lines = File.ReadAllLines(AppPaths.OutboxFile).ToList();
-            }
-            catch (IOException)
-            {
+            // The previous holder may have emptied the file while we waited.
+            if (!File.Exists(AppPaths.OutboxFile))
                 return 0;
-            }
-        }
 
-        var delivered = 0;
-        var keep = new List<string>();
-        foreach (var line in lines)
-        {
-            if (line.Trim().Length == 0)
-                continue;
-            SpoolEntry? entry = null;
-            try
+            List<string> lines;
+            lock (_spoolLock)
             {
-                entry = JsonSerializer.Deserialize<SpoolEntry>(line);
-            }
-            catch (JsonException)
-            {
-            }
-            if (entry is null)
-                continue;
-
-            var channel = _channels.FirstOrDefault(c => c.Name == entry.Channel) ?? _channels[0];
-            var alert = new Alert($"Late alert: {entry.Title}", entry.Message,
-                entry.Severity, entry.Event);
-            try
-            {
-                if (await channel.SendAsync(alert, null, token).ConfigureAwait(false))
+                try
                 {
-                    delivered++;
-                    continue;
+                    lines = File.ReadAllLines(AppPaths.OutboxFile).ToList();
+                }
+                catch (IOException)
+                {
+                    return 0;
                 }
             }
-            catch (Exception ex)
-            {
-                _log.Warn($"Late alert via {channel.Name} failed: {ex.Message}");
-            }
-            keep.Add(line);
-        }
 
-        lock (_spoolLock)
-        {
-            try
+            var delivered = 0;
+            var keep = new List<string>();
+            foreach (var line in lines)
             {
-                if (keep.Count == 0)
-                    File.Delete(AppPaths.OutboxFile);
-                else
-                    File.WriteAllLines(AppPaths.OutboxFile, keep);
+                if (line.Trim().Length == 0)
+                    continue;
+                SpoolEntry? entry = null;
+                try
+                {
+                    entry = JsonSerializer.Deserialize<SpoolEntry>(line);
+                }
+                catch (JsonException)
+                {
+                }
+                if (entry is null)
+                    continue;
+
+                var channel = _channels.FirstOrDefault(c => c.Name == entry.Channel) ?? _channels[0];
+                var alert = new Alert($"Late alert: {entry.Title}", entry.Message,
+                    entry.Severity, entry.Event);
+                try
+                {
+                    if (await channel.SendAsync(alert, null, token).ConfigureAwait(false))
+                    {
+                        delivered++;
+                        continue;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _log.Warn($"Late alert via {channel.Name} failed: {ex.Message}");
+                }
+                keep.Add(line);
             }
-            catch (IOException)
+
+            lock (_spoolLock)
             {
+                try
+                {
+                    if (keep.Count == 0)
+                        File.Delete(AppPaths.OutboxFile);
+                    else
+                        File.WriteAllLines(AppPaths.OutboxFile, keep);
+                }
+                catch (IOException)
+                {
+                }
             }
+            return delivered;
         }
-        return delivered;
+        finally
+        {
+            _flushGate.Release();
+        }
     }
 
     private string? Spool(Alert alert, string channel)

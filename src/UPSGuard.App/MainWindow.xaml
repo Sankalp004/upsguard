@@ -24,6 +24,7 @@
             <StackPanel>
                 <TextBlock x:Name="StateText" FontSize="18" FontWeight="SemiBold" Foreground="#1B5E20" />
                 <TextBlock x:Name="DetailText" Margin="0,4,0,0" Foreground="#37474F" TextWrapping="Wrap" />
+                <TextBlock x:Name="PollText" Margin="0,6,0,0" Foreground="#6B7280" FontSize="11" />
             </StackPanel>
         </Border>
 
@@ -42,7 +43,7 @@
                                     </Grid.ColumnDefinitions>
                                     <StackPanel>
                                         <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
-                                        <TextBlock Text="{Binding Host}" Foreground="#6B7280" FontSize="12" />
+                                        <TextBlock Text="{Binding Detail}" Foreground="#6B7280" FontSize="12" />
                                     </StackPanel>
                                     <TextBlock Grid.Column="1" Text="{Binding Status}" VerticalAlignment="Center"
                                                Foreground="{Binding Colour}" FontWeight="SemiBold" />
@@ -63,7 +64,7 @@
             <Button x:Name="CancelButton" Content="Cancel shutdown" Padding="14,8" Margin="0,0,8,0"
                     Click="CancelButton_Click" IsEnabled="False" />
             <Button Content="Settings" Padding="14,8" Margin="0,0,8,0" Click="Settings_Click" />
-            <Button Content="Open config" Padding="14,8" Margin="0,0,8,0" Click="OpenConfig_Click" />
+            <Button Content="View logs" Padding="14,8" Margin="0,0,8,0" Click="Logs_Click" />
             <Button Content="Hide to tray" Padding="14,8" Margin="0,0,8,0" Click="Hide_Click" />
             <Button Content="Exit" Padding="14,8" Click="Exit_Click" />
         </StackPanel>

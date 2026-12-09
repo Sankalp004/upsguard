@@ -8,7 +8,7 @@ safely when the power fails. If the sensor stops answering, the PC is probably
 running on a UPS battery: you get a loud on-screen warning and a configurable
 countdown, and you can cancel from the PC or from Telegram.
 
-This is the **fully native C# / .NET 8 implementation** (version **1.4.1**): a
+This is the **fully native C# / .NET 8 implementation** (version **1.5.0**): a
 WPF window, a tray icon and no PowerShell, Python or helper scripts at runtime.
 The previous Python/tkinter build is preserved on the `python` branch (tag
 `v1.2.3`).
@@ -40,8 +40,8 @@ Grab the latest build from the
 
 | File | Use it when |
 | --- | --- |
-| `UPSGuard-Setup-1.4.1.exe` | Normal install: per-user, Start-menu entry, optional autostart and pre-sign-in monitoring, uninstaller. |
-| `UPSGuard-1.4.1-win-x64.zip` | Portable use: extract anywhere and run `UPSGuard.exe`. Nothing is registered until you enable it in the app. |
+| `UPSGuard-Setup-1.5.0.exe` | Normal install: per-user, Start-menu entry, optional autostart and pre-sign-in monitoring, uninstaller. |
+| `UPSGuard-1.5.0-win-x64.zip` | Portable use: extract anywhere and run `UPSGuard.exe`. Nothing is registered until you enable it in the app. |
 
 The published build is **self-contained** - the target PC does not need .NET
 installed. Windows 10/11 x64 only.
@@ -65,7 +65,7 @@ verify the download.
    an outage at the login screen still counts. This raises one UAC prompt.
 
 The tray icon then sits quietly in the notification area. Right-click it for
-status, the DND menu, a manual sensor check, the config file, the log, Settings,
+status, the DND menu, a manual sensor check, the live log, Settings,
 autostart and Exit.
 
 ## Features
@@ -187,18 +187,23 @@ removed but the SYSTEM tasks can remain; delete them with an elevated
 ## Setup after install
 
 1. Open **Settings** from the tray (or run `UPSGuard.exe --settings`).
-2. On the **Sensors** tab, enter a name and the sensor's address, or let
-   discovery find it:
+2. On the **Sensors** tab, press **Scan network...** to open the network
+   radar. It lists every device that answers with its address, the DNS name the
+   router knows, its hardware address and what it reports, so you can pick the
+   sensor that really loses power with the mains (never a device on the UPS
+   output - that one stays alive and hides the outage). The command line has the
+   same scan:
 
    ```powershell
-   UPSGuard.exe --discover
+   UPSGuard.exe --scan
    UPSGuard.exe --check
    ```
 
-   Press **Detect MAC** after entering the address. UPSGuard then follows the
-   device's hardware address, so a router that hands out a new DHCP lease does
+   Press **Detect MAC** after entering an address yourself. UPSGuard then follows
+   the device's hardware address, so a router that hands out a new DHCP lease does
    not look like an outage. Add more sensors as a comma-separated list; the
-   group is up while any sensor answers.
+   group is up while any sensor answers. The main window shows each sensor's DNS
+   name next to its address, so you can see at a glance which plug is watched.
 3. On **Alerts**, enter the Telegram bot token and chat id (see
    [Telegram setup](#telegram-setup)). `owner_id` defaults to `chat_id` when
    empty.
@@ -413,6 +418,7 @@ it has console output.
 | `--settings` | Open the settings window (asks the running instance) |
 | `--check` | Probe the sensors once and exit |
 | `--discover` | Scan the local /24 network(s) for candidate sensors |
+| `--scan` | Full network radar: every device with DNS name, MAC and identity |
 | `--status` | Print `runtime/state.json` and the countdown |
 | `--cancel` | Abort a pending countdown |
 | `--enable` / `--disable` | Turn monitoring on or off until changed |
@@ -439,8 +445,9 @@ the whole flow can be watched in under a minute.
 ## Configuration reference
 
 `config.json` keeps the Python build's schema, so an existing file keeps
-working. Unknown keys are preserved when the app saves it. Edit it with the
-Settings window, the tray's **Open config file**, or `--config PATH`.
+working. Unknown keys are preserved when the app saves it. Use the Settings
+window for every day-to-day change; `--config PATH` is there for advanced or
+scripted setups.
 
 ### `plug`
 
@@ -549,7 +556,7 @@ pull request. On `main` it also publishes:
 - `UPSGuard-Setup-<version>.exe` - the Inno Setup installer.
 
 Both are attached to the workflow run in the **Actions** tab. Push a tag such as
-`v1.4.1` and the same workflow creates a GitHub Release with those two files and
+`v1.5.0` and the same workflow creates a GitHub Release with those two files and
 generated notes. The workflow refuses a tag whose version does not match
 `AppPaths.AppVersion`.
 
@@ -563,8 +570,8 @@ To cut a release:
 4. Tag and push:
 
    ```powershell
-   git tag v1.4.1
-   git push origin v1.4.1
+   git tag v1.5.0
+   git push origin v1.5.0
    ```
 
 ## Build from source
@@ -590,7 +597,7 @@ dotnet publish src\UPSGuard.App\UPSGuard.App.csproj -c Release -r win-x64 `
 & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
 ```
 
-`dist\UPSGuard-Setup-1.4.1.exe` is the result. Delete `dist\UPSGuard` before
+`dist\UPSGuard-Setup-1.5.0.exe` is the result. Delete `dist\UPSGuard` before
 publishing if it already contains a payload, so stale files cannot be bundled.
 
 ## Troubleshooting

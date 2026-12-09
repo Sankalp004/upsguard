@@ -77,7 +77,33 @@ public sealed class Monitor
     public void UpdateConfig(AppConfig config)
     {
         lock (_gate)
+        {
+            var old = _config.Plug;
+            var hostChanged = !string.Equals(old.Host.Trim(), config.Plug.Host.Trim(),
+                StringComparison.OrdinalIgnoreCase);
+            var macChanged = !string.Equals(
+                ProbeClient.NormaliseMac(old.Mac), ProbeClient.NormaliseMac(config.Plug.Mac),
+                StringComparison.OrdinalIgnoreCase);
             _config = config;
+
+            // The saved sensor changed (for example after "Scan network"): drop
+            // the address learned for the previous MAC and the failure counters
+            // that belonged to it, otherwise the monitor would keep probing the
+            // old device and could declare an outage on the new one immediately.
+            if (hostChanged || macChanged)
+            {
+                _resolvedPrimaryHost = null;
+                _lastMacLookup = DateTimeOffset.MinValue;
+                _failures = 0;
+                _downSince.Clear();
+                _partialAlerted.Clear();
+                _lanDownSince = DateTimeOffset.MinValue;
+                _log.Info($"Sensor configuration changed - now watching " +
+                          $"{config.Plug.Host.Trim()}" +
+                          (ProbeClient.NormaliseMac(config.Plug.Mac) is { } mac
+                              ? $" (MAC {mac})" : ""));
+            }
+        }
     }
 
     public async Task RunAsync(CancellationToken token)
@@ -148,10 +174,11 @@ public sealed class Monitor
     {
         var plug = _config.Plug;
         var detection = _config.Detection;
-        var hosts = plug.AllHosts().ToList();
-        if (!string.IsNullOrEmpty(_resolvedPrimaryHost) &&
-            !hosts.Contains(_resolvedPrimaryHost, StringComparer.OrdinalIgnoreCase))
-            hosts.Add(_resolvedPrimaryHost);
+        // The configured address is only the first hint. Once the MAC has been
+        // found at its current address, probe that address instead of both:
+        // keeping the old IP in the group makes it show DOWN for ever and, with
+        // a second sensor, raises a false "partial outage".
+        var hosts = PrimaryHosts(plug);
 
         async Task<GroupResult> ProbeHostsAsync(IReadOnlyList<string> targets) =>
             await _probe.ProbeGroupAsync(
@@ -173,7 +200,7 @@ public sealed class Monitor
                 !hosts.Contains(moved, StringComparer.OrdinalIgnoreCase))
             {
                 _resolvedPrimaryHost = moved;
-                hosts.Add(moved);
+                hosts = PrimaryHosts(plug);
                 _log.Warn($"Sensor {wantedMac} moved to {moved}; following its MAC");
                 group = await ProbeHostsAsync(hosts).ConfigureAwait(false);
             }
@@ -331,6 +358,30 @@ public sealed class Monitor
             Reason = lanDown ? "LAN and sensor unreachable" : "sensor unreachable",
         });
         PollCompleted?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>
+    /// The address list for one poll: the MAC-resolved primary address once it
+    /// is known (never the stale configured IP at the same time), then any extra
+    /// sensors the user added.
+    /// </summary>
+    private List<string> PrimaryHosts(PlugConfig plug)
+    {
+        var hosts = new List<string>();
+        var primary = !string.IsNullOrEmpty(_resolvedPrimaryHost)
+            ? _resolvedPrimaryHost
+            : plug.Host.Trim();
+        if (primary.Length > 0)
+            hosts.Add(primary);
+
+        foreach (var extra in plug.ExtraHosts)
+        {
+            var trimmed = (extra ?? "").Trim();
+            if (trimmed.Length > 0 &&
+                !hosts.Contains(trimmed, StringComparer.OrdinalIgnoreCase))
+                hosts.Add(trimmed);
+        }
+        return hosts;
     }
 
     private async Task<bool> LanDownAsync(CancellationToken token)

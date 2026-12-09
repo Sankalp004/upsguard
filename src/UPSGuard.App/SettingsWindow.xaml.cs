@@ -322,6 +322,12 @@ public partial class SettingsWindow : Window
                 _macLearnedFor = _host.Text.Trim();
         };
 
+        var finder = Section(panel, "Find a device (network scan)",
+            "Not sure which plug is which? Scan the local network. Each row shows the " +
+            "DNS name the router knows, the hardware address and what the device " +
+            "reports, so you can pick the sensor that really loses power with the mains.");
+        finder.Full(Button("Scan network...", FindDevice));
+
         var check = Section(panel, "Connection test");
         _checkStatus = new TextBlock
         {
@@ -537,6 +543,39 @@ public partial class SettingsWindow : Window
             if (_checkButton is not null)
                 _checkButton.IsEnabled = true;
         }
+    }
+
+    /// <summary>Open the network radar and fill the form from the chosen device.</summary>
+    private void FindDevice()
+    {
+        var dialog = new DeviceFinderWindow(this, _config.Plug);
+        if (dialog.ShowDialog() != true || dialog.Selected is not { } device)
+            return;
+
+        _host.Text = device.Host;
+        var mac = ProbeClient.NormaliseMac(device.Mac);
+        if (mac is not null)
+        {
+            _mac.Text = mac;
+            _macLearnedFor = device.Host;
+            _config.Plug.Macs[device.Host] = mac;
+            _trackByMac.IsChecked = true;
+        }
+
+        if (_name.Text.Trim().Length == 0)
+        {
+            var label = mac is not null && _config.Plug.Labels.TryGetValue(mac, out var saved)
+                ? saved
+                : device.DnsName ?? "";
+            if (label.Length > 0)
+                _name.Text = label;
+        }
+
+        FillNames(keep: true);
+        _checkStatus.Text = $"Selected {device.Host}" +
+            (string.IsNullOrEmpty(device.DnsName) ? "" : $" ({device.DnsName})") +
+            (mac is null ? "" : $", hardware {mac}") +
+            ". Press Save to watch this device.";
     }
 
     private void CheckNow()
@@ -882,7 +921,6 @@ public partial class SettingsWindow : Window
         });
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
         buttons.Children.Add(Button("Open data folder", () => OpenPath(AppPaths.DataDir)));
-        buttons.Children.Add(Button("Open config file", () => OpenPath(AppPaths.ConfigFile), 8));
         buttons.Children.Add(Button("Open log folder", () => OpenPath(AppPaths.LogDir), 8));
         info.Full(buttons);
 

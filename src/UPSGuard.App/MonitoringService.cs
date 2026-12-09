@@ -45,6 +45,8 @@ public sealed class MonitoringService : IBotHost, IDisposable
     private System.Threading.Timer? _reloadTimer;
     private System.Threading.Timer? _heartbeatTimer;
     private System.Threading.Timer? _updateTimer;
+    private System.Threading.Timer? _spoolTimer;
+    private int _spoolFlushing;
     private UpdateResult _updateResult;
     private bool _updateRunning;
     private DateTime _configStamp;
@@ -113,6 +115,7 @@ public sealed class MonitoringService : IBotHost, IDisposable
     public DateTimeOffset? ShutdownAt => _scheduler.ShutdownAt;
     public DateTimeOffset? StartedAt => _startedAt;
     public double ShutdownDelaySeconds => _config.Shutdown.DelaySeconds;
+    public double PollIntervalSeconds => _config.Detection.PollIntervalSeconds;
     public DndConfig Dnd => _config.Notify.Dnd;
     public TelegramConfig Telegram => _config.Notify.Channels.Telegram;
     public string LastExitText => ExitMarkerStore.DescribePrevious(_previousExit);
@@ -223,6 +226,25 @@ public sealed class MonitoringService : IBotHost, IDisposable
             TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(5));
         _updateTimer = new System.Threading.Timer(_ => MaybeCheckForUpdates(), null,
             TimeSpan.FromSeconds(30), TimeSpan.FromHours(6));
+        // Startup can be before the network is back (the outage that caused the
+        // reboot). Keep retrying the outbox instead of hoping the first attempt
+        // at boot succeeded.
+        _spoolTimer = new System.Threading.Timer(_ => RetrySpooledAlerts(), null,
+            TimeSpan.FromSeconds(45), TimeSpan.FromSeconds(45));
+    }
+
+    private void RetrySpooledAlerts()
+    {
+        var dispatcher = _dispatcher;
+        if (_stopped || dispatcher is null || !dispatcher.HasChannels)
+            return;
+        if (dispatcher.PendingSpoolCount() == 0)
+            return;
+        if (Interlocked.CompareExchange(ref _spoolFlushing, 1, 0) != 0)
+            return;
+        _ = FlushSpoolAsync().ContinueWith(
+            _ => Interlocked.Exchange(ref _spoolFlushing, 0),
+            TaskScheduler.Default);
     }
 
     private void BuildDispatcher()
@@ -1107,7 +1129,7 @@ public sealed class MonitoringService : IBotHost, IDisposable
         {
             var delivered = await _dispatcher!.FlushSpoolAsync(_cts.Token).ConfigureAwait(false);
             if (delivered > 0)
-                _log.Info($"{delivered} queued alert(s) delivered on startup");
+                _log.Info($"{delivered} queued alert(s) delivered");
         }
         catch (Exception ex)
         {
@@ -1181,6 +1203,8 @@ public sealed class MonitoringService : IBotHost, IDisposable
     {
         _reloadTimer?.Dispose();
         _heartbeatTimer?.Dispose();
+        _updateTimer?.Dispose();
+        _spoolTimer?.Dispose();
         _sessionWatcher?.Dispose();
         _cts.Dispose();
         _bot?.Dispose();

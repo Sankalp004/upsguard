@@ -75,7 +75,6 @@ public sealed class TrayIcon : IDisposable
         menu.Items.Add(new ToolStripMenuItem("Live log", null,
             (_, _) => LiveLogRequested?.Invoke(this, EventArgs.Empty)));
         menu.Items.Add(Item("Open log folder", () => OpenPath(AppPaths.LogDir)));
-        menu.Items.Add(Item("Open config file", () => OpenTextFile(AppPaths.ConfigFile)));
         menu.Items.Add(_autostartItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(new ToolStripMenuItem("Exit", null,
@@ -389,37 +388,14 @@ public sealed class TrayIcon : IDisposable
     {
         try
         {
-            if (Directory.Exists(target))
-                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{target}\"")
-                {
-                    UseShellExecute = true,
-                });
-            else
-                OpenTextFile(target);
-        }
-        catch (Exception ex)
-        {
-            _log.Error($"Could not open {target}", ex);
-        }
-    }
-
-    private void OpenTextFile(string path)
-    {
-        try
-        {
-            if (!File.Exists(path))
-            {
-                Balloon($"{path} does not exist yet.", "Not found");
-                return;
-            }
-            Process.Start(new ProcessStartInfo("notepad.exe", $"\"{path}\"")
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{target}\"")
             {
                 UseShellExecute = true,
             });
         }
         catch (Exception ex)
         {
-            _log.Error($"Could not open {path}", ex);
+            _log.Error($"Could not open {target}", ex);
         }
     }
 

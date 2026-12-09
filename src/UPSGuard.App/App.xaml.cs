@@ -56,6 +56,12 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        if (args.Has("--scan"))
+        {
+            Shutdown(Core.Cli.Cli.ScanAsync(ConfigStore.Load()).GetAwaiter().GetResult());
+            return;
+        }
+
         if (args.Has("--status"))
         {
             Shutdown(Core.Cli.Cli.Status());

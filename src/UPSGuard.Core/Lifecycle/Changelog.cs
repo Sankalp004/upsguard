@@ -9,6 +9,25 @@ public static class Changelog
 {
     private static readonly Dictionary<string, string[]> Releases = new(StringComparer.Ordinal)
     {
+        ["1.5.0"] = new[]
+        {
+            "New network radar: Settings > Sensors > Scan network lists every device " +
+            "that answers, with its address, the DNS name the router knows, its " +
+            "hardware address and what it reports. Pick the sensor instead of typing " +
+            "an IP and guessing which plug it is.",
+            "The monitored device now shows the router's DNS name next to its IP, so " +
+            "you can see at a glance whether UPSGuard watches the plug you meant " +
+            "(for example P110 rather than P116M).",
+            "Fixed a false DOWN row and a false \"partial outage\" after DHCP moved a " +
+            "sensor: once its MAC is found at the new address, only that address is " +
+            "probed, not the old IP as well for ever.",
+            "Alerts queued while the network or Telegram was unreachable are retried " +
+            "every 45 seconds, not just once at startup. A message queued at boot " +
+            "during an outage is delivered when the connection returns.",
+            "The \"Open config file\" shortcut is gone from the window, tray and " +
+            "Settings. Editing the raw JSON by hand could silently break monitoring; " +
+            "the Settings window now covers every option.",
+        },
         ["1.4.1"] = new[]
         {
             "Fixed the doubled \"UPSGuard is running\" notification: when the " +
