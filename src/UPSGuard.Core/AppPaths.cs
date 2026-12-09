@@ -13,7 +13,7 @@ namespace UPSGuard.Core;
 public static class AppPaths
 {
     public const string AppName = "UPSGuard";
-    public const string AppVersion = "1.5.2";
+    public const string AppVersion = "1.5.3";
 
     public static string InstallDir { get; } =
         Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;

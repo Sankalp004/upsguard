@@ -226,9 +226,30 @@ public partial class SettingsWindow : Window
             "Test a smart plug by cutting power to the plug itself, not by switching " +
             "it off in its app - the plug stays online then, so it cannot see a mains loss.");
 
-        _host = box.Entry("Initial address (IP or hostname)", _config.Plug.Host,
-            "Enter the address once. UPSGuard reads the device's hardware address " +
-            "(MAC) and then follows the MAC, so a new DHCP address is not an outage.");
+        // Scan sits on the address row: that is where you decide which device to
+        // watch, so the list should open from there instead of from a section
+        // further down the page.
+        _host = new TextBox
+        {
+            Text = _config.Plug.Host,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Padding = new Thickness(6, 4, 6, 4),
+        };
+        var addressRow = new Grid();
+        addressRow.ColumnDefinitions.Add(new ColumnDefinition
+        {
+            Width = new GridLength(1, GridUnitType.Star),
+        });
+        addressRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        addressRow.Children.Add(_host);
+        var scan = Button("Scan network...", FindDevice, 8);
+        Grid.SetColumn(scan, 1);
+        addressRow.Children.Add(scan);
+        box.Add("Initial address (IP or hostname)", addressRow,
+            "Type the address, or press Scan network to list every device on this " +
+            "network with its DNS name, hardware address and reply, then pick the " +
+            "sensor that loses power with the mains. UPSGuard reads the MAC once and " +
+            "follows it, so a new DHCP address is not an outage.");
         _name = box.Entry("Name", PrimaryName(),
             "What is this sensor? For example: 16A plug, router, NAS.");
         _extra = box.Entry("More sensors (comma separated)",
@@ -323,12 +344,6 @@ public partial class SettingsWindow : Window
             if (ProbeClient.NormaliseMac(_mac.Text) is not null)
                 _macLearnedFor = _host.Text.Trim();
         };
-
-        var finder = Section(panel, "Find a device (network scan)",
-            "Not sure which plug is which? Scan the local network. Each row shows the " +
-            "DNS name the router knows, the hardware address and what the device " +
-            "reports, so you can pick the sensor that really loses power with the mains.");
-        finder.Full(Button("Scan network...", FindDevice));
 
         var check = Section(panel, "Connection test");
         _checkStatus = new TextBlock

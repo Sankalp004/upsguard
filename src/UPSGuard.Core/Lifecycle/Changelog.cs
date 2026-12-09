@@ -9,6 +9,12 @@ public static class Changelog
 {
     private static readonly Dictionary<string, string[]> Releases = new(StringComparer.Ordinal)
     {
+        ["1.5.3"] = new[]
+        {
+            "The Scan network button now sits on the sensor's address row, right where " +
+            "you choose which device to watch, instead of in a separate section further " +
+            "down the Sensors tab.",
+        },
         ["1.5.2"] = new[]
         {
             "A short sensor drop is now visible even when it is too brief to be an " +
