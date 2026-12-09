@@ -52,6 +52,7 @@ public sealed class Monitor
     private readonly Dictionary<string, DateTimeOffset> _downSince = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _partialAlerted = new(StringComparer.OrdinalIgnoreCase);
     private DateTimeOffset _lanDownSince = DateTimeOffset.MinValue;
+    private bool _lanDownAnnounced;
     private string? _resolvedPrimaryHost;
     private DateTimeOffset _lastMacLookup = DateTimeOffset.MinValue;
 
@@ -98,6 +99,7 @@ public sealed class Monitor
                 _downSince.Clear();
                 _partialAlerted.Clear();
                 _lanDownSince = DateTimeOffset.MinValue;
+                _lanDownAnnounced = false;
                 _log.Info($"Sensor configuration changed - now watching " +
                           $"{config.Plug.Host.Trim()}" +
                           (ProbeClient.NormaliseMac(config.Plug.Mac) is { } mac
@@ -215,6 +217,15 @@ public sealed class Monitor
         {
             var recovered = _failures;
             _failures = 0;
+            if (_lanDownAnnounced)
+            {
+                var held = _lanDownSince == DateTimeOffset.MinValue
+                    ? TimeSpan.Zero
+                    : now - _lanDownSince;
+                _log.Info($"Network is back after {held.TotalSeconds:0}s - short LAN drop, " +
+                          "no outage");
+                _lanDownAnnounced = false;
+            }
             _lanDownSince = DateTimeOffset.MinValue;
             TrackPartial(group, now);
             if (recovered > 0 && Snapshot.State != MonitorState.Offline)
@@ -274,6 +285,15 @@ public sealed class Monitor
             if (_lanDownSince == DateTimeOffset.MinValue)
                 _lanDownSince = now;
             var policy = (_config.Detection.NetworkDownPolicy ?? "shutdown").Trim().ToLowerInvariant();
+            if (!_lanDownAnnounced && policy != "ignore")
+            {
+                _lanDownAnnounced = true;
+                var hold = Math.Max(0, _config.Detection.LanDownGraceSeconds);
+                _log.Warn("Sensor unreachable and this PC's own network is down - " +
+                          (hold > 0
+                              ? $"holding the outage for {hold:0}s in case it is just a network drop"
+                              : "no LAN grace configured, so it counts as an outage"));
+            }
             if (policy == "ignore")
             {
                 _log.Warn("Plug unreachable and the LAN is down - network_down_policy=ignore, " +
