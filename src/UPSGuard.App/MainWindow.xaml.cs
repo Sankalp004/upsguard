@@ -21,6 +21,9 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromSeconds(1) };
     private DateTimeOffset _lastPollUtc;
     private DateTimeOffset? _shutdownAt;
+    private DateTimeOffset _manualResultUntil;
+    private DateTimeOffset _manualResultAt;
+    private string _manualResult = "";
 
     public event EventHandler? HiddenToTray;
     public event EventHandler? SettingsRequested;
@@ -59,6 +62,18 @@ public partial class MainWindow : Window
             MonitorState.Paused => ("Monitoring paused", snapshot.Detail, "#ECEFF1", "#37474F"),
             _ => ("Starting", snapshot.Detail, "#ECEFF1", "#37474F"),
         };
+
+        // A failed poll is not an outage yet, but it must be visible: a 10-20 s
+        // power blip produces one or two failures and then recovers, and the
+        // banner staying plain green made that look like nothing happened.
+        if (snapshot.State == MonitorState.Online && snapshot.ConsecutiveFailures > 0)
+        {
+            text = $"Sensor not answering ({snapshot.ConsecutiveFailures}/{_service.FailureThreshold})";
+            detail = "Rechecking before calling it an outage. A short Wi-Fi drop " +
+                     "does not shut the PC down.";
+            background = "#FFF8E1";
+            foreground = "#8D6E00";
+        }
 
         StateText.Text = text;
         DetailText.Text = detail;
@@ -144,10 +159,28 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (DateTimeOffset.UtcNow < _manualResultUntil)
+        {
+            PollText.Text = $"Manual check {_manualResultAt.ToLocalTime():HH:mm:ss} · {_manualResult}";
+            PollText.Foreground = _manualResult.StartsWith("DOWN", StringComparison.Ordinal)
+                ? new SolidColorBrush(Color.FromRgb(0xB7, 0x1C, 0x1C))
+                : new SolidColorBrush(Color.FromRgb(0x4B, 0x55, 0x63));
+            return;
+        }
+
         var age = DateTimeOffset.UtcNow - _lastPollUtc;
         var interval = Math.Max(2, _service.PollIntervalSeconds);
         var text = $"Last check {_lastPollUtc.ToLocalTime():HH:mm:ss} " +
                    $"({age.TotalSeconds:0}s ago, every {interval:0}s)";
+
+        var primary = _service.Snapshot.LastGroup?.Results.FirstOrDefault();
+        if (primary is not null)
+        {
+            text += primary.Reachable
+                ? $" · {primary.Host} answered in {primary.ElapsedMs} ms"
+                : $" · {primary.Host} did not answer";
+        }
+
         if (age.TotalSeconds > interval * 3 + 5)
         {
             text += " - monitoring looks stalled";
@@ -173,6 +206,30 @@ public partial class MainWindow : Window
             ? "Shutting down now. Press Cancel shutdown only if you are sure."
             : $"Shutdown scheduled for {at.ToLocalTime():HH:mm:ss} " +
               $"({left.TotalMinutes:0.#} min left). Press Cancel shutdown to stay on.";
+    }
+
+    private async void CheckNow_Click(object sender, RoutedEventArgs e)
+    {
+        CheckNowButton.IsEnabled = false;
+        PollText.Text = "Checking the sensor now...";
+        try
+        {
+            var result = await Task.Run(() => _service.CheckNow());
+            _manualResult = result;
+            _manualResultAt = DateTimeOffset.Now;
+            _manualResultUntil = _manualResultAt.AddSeconds(20);
+        }
+        catch (Exception ex)
+        {
+            _manualResult = $"Check failed: {ex.Message}";
+            _manualResultAt = DateTimeOffset.Now;
+            _manualResultUntil = _manualResultAt.AddSeconds(20);
+        }
+        finally
+        {
+            CheckNowButton.IsEnabled = true;
+            UpdatePollText();
+        }
     }
 
     private void PauseButton_Click(object sender, RoutedEventArgs e)

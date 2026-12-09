@@ -139,6 +139,26 @@ public class MonitorTests
     }
 
     [Fact]
+    public async Task A_short_blip_below_the_threshold_recovers_without_an_outage()
+    {
+        var (monitor, probe) = Build(threshold: 3);
+        var outages = 0;
+        monitor.OutageDetected += (_, _) => outages++;
+
+        probe.Reachable = false;
+        await monitor.PollOnceAsync(CancellationToken.None);
+        await monitor.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(2, monitor.Snapshot.ConsecutiveFailures);
+
+        probe.Reachable = true;
+        await monitor.PollOnceAsync(CancellationToken.None);
+
+        Assert.Equal(0, outages);
+        Assert.Equal(0, monitor.Snapshot.ConsecutiveFailures);
+        Assert.Equal(MonitorState.Online, monitor.Snapshot.State);
+    }
+
+    [Fact]
     public async Task The_old_address_is_dropped_after_the_mac_is_found_elsewhere()
     {
         var (monitor, probe) = Build(

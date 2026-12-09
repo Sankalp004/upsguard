@@ -210,9 +210,13 @@ public sealed class Monitor
 
         if (group.Reachable)
         {
+            var recovered = _failures;
             _failures = 0;
             _lanDownSince = DateTimeOffset.MinValue;
             TrackPartial(group, now);
+            if (recovered > 0 && Snapshot.State != MonitorState.Offline)
+                _log.Info($"Sensor answered again after {recovered} failed check(s) - " +
+                          "below the outage threshold, no action taken");
 
             if (Snapshot.State == MonitorState.Offline)
             {

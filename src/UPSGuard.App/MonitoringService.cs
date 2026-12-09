@@ -116,6 +116,7 @@ public sealed class MonitoringService : IBotHost, IDisposable
     public DateTimeOffset? StartedAt => _startedAt;
     public double ShutdownDelaySeconds => _config.Shutdown.DelaySeconds;
     public double PollIntervalSeconds => _config.Detection.PollIntervalSeconds;
+    public int FailureThreshold => Math.Max(1, _config.Detection.FailureThreshold);
     public DndConfig Dnd => _config.Notify.Dnd;
     public TelegramConfig Telegram => _config.Notify.Channels.Telegram;
     public string LastExitText => ExitMarkerStore.DescribePrevious(_previousExit);

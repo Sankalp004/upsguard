@@ -67,7 +67,10 @@ public sealed class DeviceFinderWindow : Window
             Text = "Every device that answers on this local network is listed with its " +
                    "address, DNS name and hardware address. Pick the sensor that goes dark " +
                    "when the mains fails - never a device on the UPS output, which stays " +
-                   "alive and would hide the outage.",
+                   "alive and would hide the outage.\n\n" +
+                   "Test it by cutting power to the plug itself (unplug it or switch its " +
+                   "wall socket). Turning the plug off in the Tapo app only cuts the " +
+                   "appliance behind it - the plug stays online and cannot see a mains loss.",
             Foreground = new SolidColorBrush(Color.FromRgb(0x4B, 0x55, 0x63)),
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 4, 0, 8),

@@ -24,7 +24,8 @@
             <StackPanel>
                 <TextBlock x:Name="StateText" FontSize="18" FontWeight="SemiBold" Foreground="#1B5E20" />
                 <TextBlock x:Name="DetailText" Margin="0,4,0,0" Foreground="#37474F" TextWrapping="Wrap" />
-                <TextBlock x:Name="PollText" Margin="0,6,0,0" Foreground="#6B7280" FontSize="11" />
+                <TextBlock x:Name="PollText" Margin="0,6,0,0" Foreground="#6B7280" FontSize="11"
+                           TextWrapping="Wrap" />
             </StackPanel>
         </Border>
 
@@ -58,15 +59,21 @@
         <TextBlock Grid.Row="3" x:Name="ShutdownText" Margin="0,12,0,0" Foreground="#B71C1C"
                    FontWeight="SemiBold" TextWrapping="Wrap" />
 
-        <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
-            <Button x:Name="PauseButton" Content="Pause monitoring" Padding="14,8" Margin="0,0,8,0"
-                    Click="PauseButton_Click" />
-            <Button x:Name="CancelButton" Content="Cancel shutdown" Padding="14,8" Margin="0,0,8,0"
-                    Click="CancelButton_Click" IsEnabled="False" />
-            <Button Content="Settings" Padding="14,8" Margin="0,0,8,0" Click="Settings_Click" />
-            <Button Content="View logs" Padding="14,8" Margin="0,0,8,0" Click="Logs_Click" />
-            <Button Content="Hide to tray" Padding="14,8" Margin="0,0,8,0" Click="Hide_Click" />
-            <Button Content="Exit" Padding="14,8" Click="Exit_Click" />
+        <StackPanel Grid.Row="4" HorizontalAlignment="Right" Margin="0,12,0,0">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,0,8">
+                <Button x:Name="PauseButton" Content="Pause monitoring" Padding="14,8" Margin="0,0,8,0"
+                        Click="PauseButton_Click" />
+                <Button x:Name="CheckNowButton" Content="Check now" Padding="14,8" Margin="0,0,8,0"
+                        Click="CheckNow_Click" />
+                <Button x:Name="CancelButton" Content="Cancel shutdown" Padding="14,8"
+                        Click="CancelButton_Click" IsEnabled="False" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="Settings" Padding="14,8" Margin="0,0,8,0" Click="Settings_Click" />
+                <Button Content="View logs" Padding="14,8" Margin="0,0,8,0" Click="Logs_Click" />
+                <Button Content="Hide to tray" Padding="14,8" Margin="0,0,8,0" Click="Hide_Click" />
+                <Button Content="Exit" Padding="14,8" Click="Exit_Click" />
+            </StackPanel>
         </StackPanel>
     </Grid>
 </Window>

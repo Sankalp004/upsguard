@@ -9,6 +9,19 @@ public static class Changelog
 {
     private static readonly Dictionary<string, string[]> Releases = new(StringComparer.Ordinal)
     {
+        ["1.5.2"] = new[]
+        {
+            "A short sensor drop is now visible even when it is too brief to be an " +
+            "outage: the banner turns amber with \"Sensor not answering (1/3)\" and " +
+            "the log records the failed check and the recovery. A 10-20 second cut " +
+            "still will not shut the PC down - three failed checks plus the recheck " +
+            "are required.",
+            "New \"Check now\" button in the main window: probe the sensor immediately " +
+            "and see ONLINE or DOWN with the result held on screen for 20 seconds.",
+            "The Sensors tab and radar now explain how to test a smart plug: cut power " +
+            "to the plug itself, not switch it off in its app (the plug stays online " +
+            "then, so it cannot detect a mains loss).",
+        },
         ["1.5.1"] = new[]
         {
             "The network radar's columns now fit the window, so the \"tracked\" note " +

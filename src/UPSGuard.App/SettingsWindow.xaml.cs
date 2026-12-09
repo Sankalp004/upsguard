@@ -222,7 +222,9 @@ public partial class SettingsWindow : Window
             "An outage is declared only when every sensor below stops answering. " +
             "A sensor can be a smart plug, the router, a NAS - anything that loses " +
             "power with the mains. Never add a device on the UPS output: it stays " +
-            "alive during an outage and would hide it.");
+            "alive during an outage and would hide it.\n\n" +
+            "Test a smart plug by cutting power to the plug itself, not by switching " +
+            "it off in its app - the plug stays online then, so it cannot see a mains loss.");
 
         _host = box.Entry("Initial address (IP or hostname)", _config.Plug.Host,
             "Enter the address once. UPSGuard reads the device's hardware address " +
