@@ -175,11 +175,14 @@ public sealed class TrayIcon : IDisposable
             return;
         }
 
+        var networkProblem = IsNetworkProblem(snapshot.Detail);
         var text = snapshot.State switch
         {
             MonitorState.Online => "UPSGuard - mains OK",
             MonitorState.Offline => "UPSGuard - POWER LOST",
-            MonitorState.Partial => "UPSGuard - partial outage",
+            MonitorState.Partial => networkProblem
+                ? "UPSGuard - network problem"
+                : "UPSGuard - partial outage",
             MonitorState.Paused => "UPSGuard - paused",
             _ => "UPSGuard - starting",
         };
@@ -188,14 +191,21 @@ public sealed class TrayIcon : IDisposable
         RefreshMenu();
     }
 
+    /// <summary>The PC's own link failed, so the sensor's silence says nothing about mains.</summary>
+    private static bool IsNetworkProblem(string detail) =>
+        detail.StartsWith("LAN down", StringComparison.Ordinal) ||
+        detail.StartsWith("network down", StringComparison.Ordinal);
+
     private void RefreshMenu()
     {
         var snapshot = _service.Snapshot;
+        var networkProblem = IsNetworkProblem(snapshot.Detail);
         _statusItem.Text = snapshot.State switch
         {
             MonitorState.Online => "Mains OK - " + snapshot.Detail,
             MonitorState.Offline => "POWER LOST - " + snapshot.Detail,
-            MonitorState.Partial => "Partial outage - " + snapshot.Detail,
+            MonitorState.Partial => (networkProblem ? "Network problem - " : "Partial outage - ") +
+                                    snapshot.Detail,
             MonitorState.Paused => "Monitoring paused",
             _ => "Starting",
         };

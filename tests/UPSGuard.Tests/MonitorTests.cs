@@ -10,13 +10,14 @@ public class MonitorTests
     private sealed class FakeProbe : IProbeClient
     {
         public bool Reachable { get; set; } = true;
+        public bool NetworkUp { get; set; } = true;
         public string? ReachableHost { get; set; }
         public int GroupCalls { get; private set; }
 
         public Task<ProbeResult> ProbeHostAsync(
             string host, IReadOnlyList<int> ports, double timeoutSeconds, bool pingEnabled,
             string? expectedMac = null, bool detailed = false, CancellationToken token = default) =>
-            Task.FromResult(new ProbeResult { Host = host, Reachable = Reachable });
+            Task.FromResult(new ProbeResult { Host = host, Reachable = NetworkUp });
 
         public Task<GroupResult> ProbeGroupAsync(
             IReadOnlyList<string> hosts, IReadOnlyList<int> ports, double timeoutSeconds,
@@ -59,6 +60,30 @@ public class MonitorTests
         };
         var probe = new FakeProbe();
         return (new UPSGuard.Core.Detection.Monitor(config, log, probe, locateByMac), probe);
+    }
+
+    [Fact]
+    public async Task A_dropped_pc_link_is_not_a_mains_outage()
+    {
+        var (monitor, probe) = Build();
+        var outages = 0;
+        monitor.OutageDetected += (_, _) => outages++;
+
+        // The PC's own Wi-Fi dropped: the sensor is unreachable, but so is the
+        // router. The sensor's silence proves nothing about the mains.
+        probe.Reachable = false;
+        probe.NetworkUp = false;
+        for (var i = 0; i < 5; i++)
+            await monitor.PollOnceAsync(CancellationToken.None);
+
+        Assert.Equal(0, outages);
+        Assert.Equal(MonitorState.Partial, monitor.Snapshot.State);
+        Assert.Contains("LAN down", monitor.Snapshot.Detail);
+
+        probe.Reachable = true;
+        probe.NetworkUp = true;
+        await monitor.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(MonitorState.Online, monitor.Snapshot.State);
     }
 
     [Fact]

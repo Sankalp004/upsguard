@@ -54,11 +54,16 @@ public partial class MainWindow : Window
 
     private void Render(MonitorSnapshot snapshot)
     {
+        // "LAN down" / "network down" is the PC's link failing, not the mains.
+        var networkProblem =
+            snapshot.Detail.StartsWith("LAN down", StringComparison.Ordinal) ||
+            snapshot.Detail.StartsWith("network down", StringComparison.Ordinal);
         var (text, detail, background, foreground) = snapshot.State switch
         {
             MonitorState.Online => ("Mains OK", snapshot.Detail, "#E8F5E9", "#1B5E20"),
             MonitorState.Offline => ("POWER LOST", snapshot.Detail, "#FFEBEE", "#B71C1C"),
-            MonitorState.Partial => ("Partial outage", snapshot.Detail, "#FFF8E1", "#8D6E00"),
+            MonitorState.Partial => (networkProblem ? "Network problem" : "Partial outage",
+                snapshot.Detail, "#FFF8E1", "#8D6E00"),
             MonitorState.Paused => ("Monitoring paused", snapshot.Detail, "#ECEFF1", "#37474F"),
             _ => ("Starting", snapshot.Detail, "#ECEFF1", "#37474F"),
         };

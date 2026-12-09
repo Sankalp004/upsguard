@@ -206,7 +206,10 @@ public sealed class Monitor
             }
         }
 
-        var lanDown = await LanDownAsync(token).ConfigureAwait(false);
+        // Only ask about the LAN when the sensor did not answer: a healthy poll
+        // must not spend an extra probe or ping the router.
+        var lanDown = !group.Reachable &&
+                      await LanDownAsync(hosts, token).ConfigureAwait(false);
 
         if (group.Reachable)
         {
@@ -388,11 +391,30 @@ public sealed class Monitor
         return hosts;
     }
 
-    private async Task<bool> LanDownAsync(CancellationToken token)
+    /// <summary>
+    /// True when the failure is about the network rather than the mains.
+    ///
+    /// Explicit reference devices win. Without them the PC's own link is used:
+    /// if no interface still sits in the sensor's subnet, or the router cannot
+    /// be reached, the link is down - which is what a dropped Wi-Fi session
+    /// looks like. Treating that as a mains outage used to send POWER LOST
+    /// while the power was fine.
+    /// </summary>
+    private async Task<bool> LanDownAsync(IReadOnlyList<string> hosts, CancellationToken token)
     {
-        var refs = _config.Detection.ReferenceHosts;
+        IReadOnlyList<string> refs = _config.Detection.ReferenceHosts;
         if (refs.Count == 0)
-            return false;
+        {
+            // Without configured references, ask the PC itself. No default
+            // gateway at all means this machine has no usable link, so the
+            // sensor's silence is not evidence of a mains outage.
+            refs = LocalNetwork.Gateways();
+            if (refs.Count == 0)
+            {
+                var sensor = hosts.Count > 0 ? hosts[0] : "";
+                return !LocalNetwork.HasAddressInSubnet(sensor);
+            }
+        }
 
         var results = await Task.WhenAll(refs.Select(host =>
             _probe.ProbeHostAsync(host, new[] { 80, 443 }, 1.0, true, token: token)))
