@@ -9,6 +9,13 @@ public static class Changelog
 {
     private static readonly Dictionary<string, string[]> Releases = new(StringComparer.Ordinal)
     {
+        ["1.5.1"] = new[]
+        {
+            "The network radar's columns now fit the window, so the \"tracked\" note " +
+            "and the device's reply are readable without scrolling sideways.",
+            "The radar puts the cursor on the sensor UPSGuard is already watching, so " +
+            "it is obvious which row would change if you pressed Track this device.",
+        },
         ["1.5.0"] = new[]
         {
             "New network radar: Settings > Sensors > Scan network lists every device " +

@@ -40,8 +40,8 @@ public sealed class DeviceFinderWindow : Window
         Title = "Find a device";
         Width = 780;
         Height = 560;
-        MinWidth = 660;
-        MinHeight = 420;
+        MinWidth = 740;
+        MinHeight = 500;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Owner = owner;
         ShowInTaskbar = false;
@@ -86,12 +86,12 @@ public sealed class DeviceFinderWindow : Window
 
         _list = new ListView { ItemsSource = _rows };
         var view = new GridView();
-        view.Columns.Add(Column("Address", nameof(DeviceRow.Address), 110));
-        view.Columns.Add(Column("DNS name", nameof(DeviceRow.DnsName), 120));
-        view.Columns.Add(Column("Hardware (MAC)", nameof(DeviceRow.Mac), 150));
-        view.Columns.Add(Column("Ports", nameof(DeviceRow.Ports), 60));
-        view.Columns.Add(Column("What it says", nameof(DeviceRow.Says), 260));
-        view.Columns.Add(Column("Note", nameof(DeviceRow.Note), 120));
+        view.Columns.Add(Column("Address", nameof(DeviceRow.Address), 95));
+        view.Columns.Add(Column("DNS name", nameof(DeviceRow.DnsName), 90));
+        view.Columns.Add(Column("Hardware (MAC)", nameof(DeviceRow.Mac), 125));
+        view.Columns.Add(Column("Ports", nameof(DeviceRow.Ports), 45));
+        view.Columns.Add(Column("What it says", nameof(DeviceRow.Says), 235));
+        view.Columns.Add(Column("Note", nameof(DeviceRow.Note), 95));
         _list.View = view;
         _list.SelectionChanged += (_, _) =>
             _track.IsEnabled = _list.SelectedItem is DeviceRow;
@@ -173,7 +173,7 @@ public sealed class DeviceFinderWindow : Window
                     Says = device.Identity.Length == 0 ? "-" : device.Identity,
                     Note = currentMac is not null &&
                            string.Equals(device.Mac, currentMac, StringComparison.OrdinalIgnoreCase)
-                        ? "currently tracked"
+                        ? "tracked"
                         : "",
                     Device = device,
                 });
@@ -184,6 +184,15 @@ public sealed class DeviceFinderWindow : Window
                 : $"{devices.Count} device(s) answered. Double-click a row, or select it and " +
                   "press Track this device.";
             UpdateTrackedLine(devices, currentMac);
+
+            // Put the cursor on the sensor that is already watched: its "tracked"
+            // note is visible and Track is not armed for a different device.
+            var tracked = _rows.FirstOrDefault(row => row.Note.Length > 0);
+            if (tracked is not null)
+            {
+                _list.SelectedItem = tracked;
+                _list.ScrollIntoView(tracked);
+            }
         }
         catch (Exception ex)
         {
@@ -216,7 +225,7 @@ public sealed class DeviceFinderWindow : Window
         {
             foreach (var row in _rows)
                 row.Note = row.Device is not null && ReferenceEquals(row.Device, seen)
-                    ? "currently tracked"
+                    ? "tracked"
                     : "";
         }
     }
