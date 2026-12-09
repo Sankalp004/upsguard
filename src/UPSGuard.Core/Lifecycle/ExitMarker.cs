@@ -1,4 +1,5 @@
 using System.Text.Json;
+using UPSGuard.Core.Boot;
 
 namespace UPSGuard.Core.Lifecycle;
 
@@ -84,7 +85,7 @@ public static class ExitMarkerStore
     }
 
     /// <summary>One plain-text line for the startup message and /last.</summary>
-    public static string DescribePrevious(ExitMarker? marker)
+    public static string DescribePrevious(ExitMarker? marker, DateTimeOffset? bootStart = null)
     {
         if (marker is null)
             return "";
@@ -92,9 +93,41 @@ public static class ExitMarkerStore
             .Replace('-', ' ');
         if (marker.Clean)
             return $"Last exit: clean ({reason}) at {Short(marker.At, true)}.";
+
+        // A monitor that died seconds after this boot started is a restart, not
+        // a power loss: the shutdown sequence never got a chance to run.
+        if (StartedDuringThisBoot(marker, bootStart) && ShortLived(marker))
+        {
+            return "Last run stopped without a clean exit while UPSGuard was " +
+                   "starting. The monitor was restarted - this is not a power loss.";
+        }
+
         return "Last exit: NO CLEAN SHUTDOWN - power loss or crash. " +
                $"Running since {Short(marker.Started, true)}, " +
                $"last seen alive {Short(marker.At)}.";
+    }
+
+    private static bool StartedDuringThisBoot(ExitMarker marker, DateTimeOffset? bootStart)
+    {
+        if (marker.Started is not { } started)
+            return false;
+        var boot = bootStart ?? BootStartLocal();
+        return boot is not null && started >= boot.Value.AddSeconds(-5);
+    }
+
+    private static bool ShortLived(ExitMarker marker)
+    {
+        if (marker.Started is not { } started || marker.At is not { } at)
+            return false;
+        return at >= started && at - started < TimeSpan.FromMinutes(3);
+    }
+
+    private static DateTimeOffset? BootStartLocal()
+    {
+        var boot = BootCoordinator.BootTime();
+        return boot is null
+            ? null
+            : DateTimeOffset.FromUnixTimeMilliseconds((long)(boot.Value * 1000)).ToLocalTime();
     }
 
     public static TimeSpan? Age(ExitMarker? marker, DateTimeOffset? now = null)

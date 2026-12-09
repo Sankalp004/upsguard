@@ -216,9 +216,11 @@ public sealed class MonitoringService : IBotHost, IDisposable
         if (_dispatcher is { HasChannels: true })
             _ = FlushSpoolAsync();
 
-        // On a takeover the boot monitor already announced at boot; speaking
-        // again at sign-in would say "UPSGuard is running" twice.
-        if (_config.Notify.AnnounceStartup && !_takeoverFromBoot)
+        // One announcement per boot. Windows can start the boot monitor again
+        // in the same boot (task re-run, second update reboot, watchdog); the
+        // tray then takes over. None of that should send a second "is running".
+        if (_config.Notify.AnnounceStartup && !_takeoverFromBoot &&
+            StartupAnnouncer.AnnounceThisBoot())
             _ = AnnounceStartupAsync();
 
         _reloadTimer = new System.Threading.Timer(_ => CheckConfigReload(), null,
@@ -1157,7 +1159,7 @@ public sealed class MonitoringService : IBotHost, IDisposable
             if (previous.Length > 0)
             {
                 text += "\n" + previous;
-                if (_previousExit is { Clean: false })
+                if (previous.Contains("NO CLEAN SHUTDOWN", StringComparison.Ordinal))
                     _log.Warn($"Previous run ended without a clean shutdown: {previous}");
             }
             _dispatcher?.Send(new Alert("UPSGuard is running", text, "info", "startup"));
