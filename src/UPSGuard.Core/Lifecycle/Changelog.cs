@@ -9,6 +9,20 @@ public static class Changelog
 {
     private static readonly Dictionary<string, string[]> Releases = new(StringComparer.Ordinal)
     {
+        ["1.5.4"] = new[]
+        {
+            "\"UPSGuard is running\" is now sent once per boot. A second start in the " +
+            "same boot - a task re-run, a watchdog restart or a second update reboot - " +
+            "stays quiet instead of sending another message.",
+            "A run that dies seconds after boot is described as a restart, not a " +
+            "\"NO CLEAN SHUTDOWN - power loss or crash\".",
+            "A dropped Wi-Fi or network link on this PC is no longer reported as a " +
+            "power outage. While this PC has no route to the router, the sensor's silence " +
+            "proves nothing about the mains: the window shows \"Network problem\" and the " +
+            "outage is held for the configured LAN grace instead of starting a countdown.",
+            "The log now says when a failed sensor check is really a dropped network link, " +
+            "and when that link comes back.",
+        },
         ["1.5.3"] = new[]
         {
             "The Scan network button now sits on the sensor's address row, right where " +

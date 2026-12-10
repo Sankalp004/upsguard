@@ -9,7 +9,7 @@
 ; raises its own UAC prompt. No PowerShell or helper scripts are shipped.
 
 #define AppName "UPSGuard"
-#define AppVersion "1.5.3"
+#define AppVersion "1.5.4"
 #define AppPublisher "UPSGuard"
 #define AppExe "UPSGuard.exe"
 #define DataDir "{localappdata}\UPSGuard"
